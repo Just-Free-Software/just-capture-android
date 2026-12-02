@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Settings
@@ -56,11 +55,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -196,7 +200,6 @@ private fun SignInScreen(graph: AppGraph) {
     val signInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         graph.appScope.launch { graph.authManager.handleSignInResult(result.resultCode, result.data) }
     }
-    val uriHandler = LocalUriHandler.current
 
     Box(
         modifier = Modifier
@@ -259,12 +262,31 @@ private fun SignInScreen(graph: AppGraph) {
 
             Spacer(Modifier.weight(1f))
 
+            val linkStyle = TextLinkStyles(
+                SpanStyle(color = AppColors.secondaryText, textDecoration = TextDecoration.Underline)
+            )
+            Text(
+                buildAnnotatedString {
+                    append("By continuing, you agree to the ")
+                    withLink(LinkAnnotation.Url(AppConfig.TERMS_URL, linkStyle)) { append("Terms of Service") }
+                    append(" and ")
+                    withLink(LinkAnnotation.Url(AppConfig.PRIVACY_POLICY_URL, linkStyle)) { append("Privacy Policy") }
+                    append(".")
+                },
+                color = AppColors.tertiaryText,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 14.dp, start = 16.dp, end = 16.dp)
+            )
+
             Button(
                 onClick = { graph.authManager.signIn { signInLauncher.launch(it) } },
                 enabled = !isAuthenticating,
                 colors = ButtonDefaults.buttonColors(
-                    disabledContainerColor = AppColors.accent.copy(alpha = 0.6f),
-                    disabledContentColor = AppColors.onAccent
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF1F1F1F),
+                    disabledContainerColor = Color.White.copy(alpha = 0.7f),
+                    disabledContentColor = Color(0xFF1F1F1F)
                 ),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
@@ -273,12 +295,16 @@ private fun SignInScreen(graph: AppGraph) {
             ) {
                 if (isAuthenticating) {
                     CircularProgressIndicator(
-                        color = AppColors.onAccent,
+                        color = Color(0xFF1F1F1F),
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(20.dp)
                     )
                 } else {
-                    Icon(Icons.Filled.AccountCircle, contentDescription = null)
+                    Image(
+                        painter = painterResource(R.drawable.ic_google_g),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
@@ -293,17 +319,8 @@ private fun SignInScreen(graph: AppGraph) {
                 color = AppColors.tertiaryText,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 14.dp, start = 16.dp, end = 16.dp)
+                modifier = Modifier.padding(top = 14.dp, bottom = 24.dp, start = 16.dp, end = 16.dp)
             )
-            Row(modifier = Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { runCatching { uriHandler.openUri(AppConfig.PRIVACY_POLICY_URL) } }) {
-                    Text("Privacy Policy", color = AppColors.secondaryText, fontSize = 12.sp)
-                }
-                Text("·", color = AppColors.tertiaryText, fontSize = 12.sp)
-                TextButton(onClick = { runCatching { uriHandler.openUri(AppConfig.TERMS_URL) } }) {
-                    Text("Terms of Service", color = AppColors.secondaryText, fontSize = 12.sp)
-                }
-            }
         }
     }
 
