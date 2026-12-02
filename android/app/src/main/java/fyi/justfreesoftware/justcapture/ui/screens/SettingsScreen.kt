@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ScreenLockPortrait
@@ -45,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.LinearProgressIndicator
@@ -249,7 +251,7 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
                     Icons.AutoMirrored.Outlined.HelpOutline,
                     contentDescription = "How it works",
                     tint = AppColors.accent,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(36.dp)
                 )
             }
         }
@@ -529,12 +531,17 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
 
     if (showHelp) {
         // Opens all the way, so the help can be read without dragging it up first.
+        val helpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showHelp = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppColors.background
+            sheetState = helpSheetState,
+            containerColor = AppColors.background,
+            // Stops below the status bar, so the clock and battery stay visible.
+            modifier = Modifier.statusBarsPadding()
         ) {
-            SettingsHelp()
+            SettingsHelp(onClose = {
+                scope.launch { helpSheetState.hide() }.invokeOnCompletion { showHelp = false }
+            })
         }
     }
 
@@ -556,14 +563,44 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
 
 /** Longer explanations of the settings, kept out of the screen's footers. */
 @Composable
-private fun SettingsHelp() {
+private fun SettingsHelp(onClose: () -> Unit) {
+    // The close arrow stays in view above the scrolling help, so it's always
+    // clear how to close the sheet.
+    Column {
+        Row(
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "How It Works",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            // A filled circle, so it reads as a button rather than a decoration.
+            IconButton(
+                onClick = onClose,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = AppColors.accentContainer,
+                    contentColor = AppColors.accent
+                )
+            ) {
+                Icon(Icons.Filled.ExpandMore, contentDescription = "Close", modifier = Modifier.size(28.dp))
+            }
+        }
+        SettingsHelpContent()
+    }
+}
+
+@Composable
+private fun SettingsHelpContent() {
     Column(
         modifier = Modifier
             .verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("How It Works", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         HelpSection("Recording") {
             HelpRow(Icons.Filled.Videocam, "Saved as you go",
                 "Your video is saved in short clips. Each one uploads to your Google Drive as soon as it's done, " +
