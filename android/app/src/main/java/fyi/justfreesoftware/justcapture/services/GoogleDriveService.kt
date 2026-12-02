@@ -60,6 +60,17 @@ sealed class DriveException(message: String) : IOException(message) {
 
     class ReadFailed(status: Int, reason: String?) :
         DriveException("Google Drive returned an error (${reason ?: "HTTP $status"}).")
+
+    /** An upload request got an error reply; [reason] is from Drive's error body. */
+    class UploadFailed(val status: Int, reason: String?) :
+        DriveException("Google Drive rejected the upload (${reason?.let { "HTTP $status: $it" } ?: "HTTP $status"}).") {
+        /**
+         * Google's server was busy or had a hiccup. Its guidance for resumable
+         * uploads is to wait and continue, so these shouldn't use up a clip's tries.
+         */
+        val isTransientServerError: Boolean
+            get() = status == 429 || status in 500..599
+    }
 }
 
 data class DriveStorageQuota(val limit: Long?, val usage: Long) {
@@ -154,6 +165,22 @@ object GoogleDriveService {
         parse(text)?.get("error")?.jsonObject?.get("errors")?.jsonArray
             ?.mapNotNull { runCatching { it.jsonObject["reason"]?.jsonPrimitive?.content }.getOrNull() }
             ?: emptyList()
+
+    /**
+     * Drive's short name for an error, plus its message when it has one,
+     * e.g. "backendError: Backend Error".
+     */
+    fun errorReason(text: String): String? {
+        val error = runCatching { parse(text)?.get("error")?.jsonObject }.getOrNull() ?: return null
+        val reason = runCatching {
+            error["errors"]?.jsonArray?.firstOrNull()?.jsonObject?.get("reason")?.jsonPrimitive?.content
+        }.getOrNull() ?: runCatching { error["status"]?.jsonPrimitive?.content }.getOrNull()
+        val message = runCatching { error["message"]?.jsonPrimitive?.content }.getOrNull()
+        return when {
+            reason != null && message != null && reason != message -> "$reason: $message"
+            else -> reason ?: message
+        }
+    }
 
     private fun throwIfQuotaExceeded(bodyText: String, statusCode: Int) {
         if (statusCode == 403 && "storageQuotaExceeded" in errorReasons(bodyText)) {
@@ -273,6 +300,7 @@ object GoogleDriveService {
         return execute(initiate).use { response ->
             val text = response.body?.string() ?: ""
             throwIfQuotaExceeded(text, response.code)
+            if (!response.isSuccessful) throw DriveException.UploadFailed(response.code, errorReason(text))
             response.header("Location")
                 ?: throw IOException("Resumable upload initiation failed: ${response.code}")
         }
@@ -305,7 +333,7 @@ object GoogleDriveService {
 
                 else -> {
                     throwIfQuotaExceeded(text, response.code)
-                    throw IOException("Upload status check failed: ${response.code}")
+                    throw DriveException.UploadFailed(response.code, errorReason(text))
                 }
             }
         }
@@ -360,7 +388,7 @@ object GoogleDriveService {
 
                             else -> {
                                 throwIfQuotaExceeded(text, response.code)
-                                throw IOException("Chunk upload failed: ${response.code}")
+                                throw DriveException.UploadFailed(response.code, errorReason(text))
                             }
                         }
                     }
