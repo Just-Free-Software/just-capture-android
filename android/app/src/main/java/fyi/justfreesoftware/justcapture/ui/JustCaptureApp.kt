@@ -289,7 +289,6 @@ private fun SignInScreen(graph: AppGraph) {
                 ),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
-                    .padding(bottom = 24.dp)
                     .fillMaxWidth()
                     .height(54.dp)
             ) {
@@ -313,6 +312,10 @@ private fun SignInScreen(graph: AppGraph) {
                     fontWeight = FontWeight.SemiBold
                 )
             }
+
+            // Matches the space above the terms, so they and the button sit
+            // midway between the feature list and the bottom of the screen.
+            Spacer(Modifier.weight(1f))
         }
     }
 
