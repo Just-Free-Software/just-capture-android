@@ -236,8 +236,17 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScreenTitle("Settings", modifier = Modifier.weight(1f))
-            IconButton(onClick = { showHelp = true }, modifier = Modifier.padding(end = 4.dp, top = 8.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = "How it works", tint = AppColors.accent)
+            // About as tall as the title beside it, so it's easy to spot and hit.
+            IconButton(
+                onClick = { showHelp = true },
+                modifier = Modifier.padding(end = 4.dp, top = 8.dp).size(56.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.HelpOutline,
+                    contentDescription = "How it works",
+                    tint = AppColors.accent,
+                    modifier = Modifier.size(32.dp)
+                )
             }
         }
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
