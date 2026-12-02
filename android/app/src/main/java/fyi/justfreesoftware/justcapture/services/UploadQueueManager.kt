@@ -253,6 +253,9 @@ class UploadQueueManager(
         }
         uploadTasks[chunkId] = scope.launch {
             var quotaAttempt = 0
+            // Busy or failing replies from Google in a row, for backoff. These
+            // don't use up the clip's tries, so they're counted separately.
+            var serverErrorStreak = 0
             while (true) {
                 val chunk = sessionStore.session(sessionId)?.chunks?.firstOrNull { it.id == chunkId } ?: return@launch
                 try {
@@ -285,6 +288,20 @@ class UploadQueueManager(
                     storageExceeded.value = true
                     quotaAttempt += 1
                     waitForStorage(chunk, storageRetryDelay(quotaAttempt))
+                } catch (e: DriveException.UploadFailed) {
+                    if (!e.isTransientServerError) {
+                        if (recordFailedAttempt(sessionId, chunk, e)) return@launch
+                        continue
+                    }
+                    // Google was busy or had a hiccup. The retry asks Drive how
+                    // much arrived and sends only the rest, so waiting costs nothing.
+                    sessionStore.updateChunkInMemory(sessionId, chunkId) {
+                        it.copy(status = UploadStatus.PENDING, uploadProgress = 0.0)
+                    }
+                    serverErrorStreak += 1
+                    val delaySec = RetryPolicy.delayForAttempt(serverErrorStreak)
+                    Log.w(TAG, "Google was busy with chunk ${chunk.index + 1}, continuing in ${delaySec.toInt()}s: ${e.message}")
+                    network.waitForRestoredConnection((delaySec * 1000).toLong())
                 } catch (e: Exception) {
                     if (network.isOffline(e)) {
                         // Doesn't use up a try.
@@ -295,30 +312,39 @@ class UploadQueueManager(
                         network.waitForRestoredConnection(RetryPolicy.MAX_DELAY_MS)
                         continue
                     }
-                    // Saved, so a clip that keeps failing across launches still runs out of tries.
-                    val attempt = chunk.uploadAttempts + 1
-                    val failed = attempt >= RetryPolicy.MAX_ATTEMPTS
-                    sessionStore.updateChunk(sessionId, chunkId) {
-                        it.copy(
-                            status = if (failed) UploadStatus.FAILED else UploadStatus.PENDING,
-                            uploadProgress = 0.0,
-                            uploadAttempts = attempt
-                        )
-                    }
-                    if (failed) {
-                        Log.e(TAG, "Chunk ${chunk.index + 1} failed after $attempt attempts: ${e.message}")
-                        uploadTasks.remove(chunkId)
-                        return@launch
-                    }
-                    val delaySec = RetryPolicy.delayForAttempt(attempt)
-                    Log.w(
-                        TAG,
-                        "Upload attempt $attempt for chunk ${chunk.index + 1} failed, retrying in ${delaySec.toInt()}s: ${e.message}"
-                    )
-                    network.waitForRestoredConnection((delaySec * 1000).toLong())
+                    if (recordFailedAttempt(sessionId, chunk, e)) return@launch
                 }
             }
         }
+    }
+
+    /**
+     * Uses up one of the clip's tries, then waits before the next one.
+     * Returns true when the clip is out of tries and has been marked failed.
+     */
+    private suspend fun recordFailedAttempt(sessionId: String, chunk: VideoChunk, e: Exception): Boolean {
+        // Saved, so a clip that keeps failing across launches still runs out of tries.
+        val attempt = chunk.uploadAttempts + 1
+        val failed = attempt >= RetryPolicy.MAX_ATTEMPTS
+        sessionStore.updateChunk(sessionId, chunk.id) {
+            it.copy(
+                status = if (failed) UploadStatus.FAILED else UploadStatus.PENDING,
+                uploadProgress = 0.0,
+                uploadAttempts = attempt
+            )
+        }
+        if (failed) {
+            Log.e(TAG, "Chunk ${chunk.index + 1} failed after $attempt attempts: ${e.message}")
+            uploadTasks.remove(chunk.id)
+            return true
+        }
+        val delaySec = RetryPolicy.delayForAttempt(attempt)
+        Log.w(
+            TAG,
+            "Upload attempt $attempt for chunk ${chunk.index + 1} failed, retrying in ${delaySec.toInt()}s: ${e.message}"
+        )
+        network.waitForRestoredConnection((delaySec * 1000).toLong())
+        return false
     }
 
     /**

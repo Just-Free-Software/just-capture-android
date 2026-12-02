@@ -1,12 +1,14 @@
 package fyi.justfreesoftware.justcapture
 
 import fyi.justfreesoftware.justcapture.config.EmailSettings
+import fyi.justfreesoftware.justcapture.services.DriveException
 import fyi.justfreesoftware.justcapture.services.DriveStorageManager
 import fyi.justfreesoftware.justcapture.services.DriveStorageQuota
 import fyi.justfreesoftware.justcapture.services.GoogleDriveService
 import fyi.justfreesoftware.justcapture.services.UploadQueueManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,5 +56,23 @@ class StorageAndUploadTest {
         assertEquals(10 * 60.0, UploadQueueManager.storageRetryDelay(2), 0.0)
         assertEquals(15 * 60.0, UploadQueueManager.storageRetryDelay(3), 0.0)
         assertEquals(15 * 60.0, UploadQueueManager.storageRetryDelay(20), 0.0)
+    }
+
+    @Test
+    fun uploadErrorReasonComesFromDrivesBody() {
+        val body = """{"error":{"errors":[{"reason":"backendError","message":"Backend Error"}],"code":503,"message":"Backend Error"}}"""
+        assertEquals("backendError: Backend Error", GoogleDriveService.errorReason(body))
+        assertEquals("RESOURCE_EXHAUSTED", GoogleDriveService.errorReason("""{"error":{"status":"RESOURCE_EXHAUSTED"}}"""))
+        assertNull(GoogleDriveService.errorReason("<html>Service Unavailable</html>"))
+    }
+
+    @Test
+    fun onlyBusyAndServerErrorsSkipUsingATry() {
+        assertTrue(DriveException.UploadFailed(429, null).isTransientServerError)
+        assertTrue(DriveException.UploadFailed(500, null).isTransientServerError)
+        assertTrue(DriveException.UploadFailed(503, "backendError").isTransientServerError)
+        assertFalse(DriveException.UploadFailed(400, null).isTransientServerError)
+        assertFalse(DriveException.UploadFailed(403, "forbidden").isTransientServerError)
+        assertFalse(DriveException.UploadFailed(404, null).isTransientServerError)
     }
 }
