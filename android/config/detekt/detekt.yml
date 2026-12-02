@@ -29,4 +29,4 @@ complexity:
   CyclomaticComplexMethod:
     ignoreAnnotated: ['Composable']
   TooManyFunctions:
-    ignoreAnnotated: ['Composable']
+    ignoreAnnotatedFunctions: ['Composable']
