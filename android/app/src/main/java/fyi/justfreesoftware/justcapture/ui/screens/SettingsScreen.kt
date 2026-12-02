@@ -518,7 +518,7 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
             // ---- About ----
             Section(
                 header = "About",
-                footer = { FooterText("Just Capture records in short clips and tries to upload each one to your Google Drive as it goes.\n\nJust Capture doesn't contact emergency services. If you're in danger, call your local emergency number.") }
+                footer = { FooterText("Just Capture doesn't contact emergency services. If you're in danger, call your local emergency number.") }
             ) {
                 Row {
                     Text("Version", color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
