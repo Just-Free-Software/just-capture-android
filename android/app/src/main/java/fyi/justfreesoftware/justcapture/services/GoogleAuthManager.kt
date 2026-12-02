@@ -51,6 +51,8 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
     val userEmail = MutableStateFlow<String?>(null)
     /** Google profile name; null if the user didn't grant profile access. */
     val userName = MutableStateFlow<String?>(null)
+    /** Google profile photo; null without profile access or with no photo set. */
+    val userPhotoUrl = MutableStateFlow<String?>(null)
 
     /** Shown to the user when sign-in fails for a reason other than cancelling. */
     val signInError = MutableStateFlow<String?>(null)
@@ -87,11 +89,20 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
         val email = prefs.getString(KEY_ACCOUNT_EMAIL, null) ?: return
         userEmail.value = email
         userName.value = prefs.getString(KEY_ACCOUNT_NAME, null)
+        userPhotoUrl.value = prefs.getString(KEY_ACCOUNT_PHOTO, null)
         isSignedIn.value = true
-        try {
+        val token = try {
             validAccessToken()
         } catch (e: Exception) {
             Log.w(TAG, "Could not refresh sign-in at launch (offline?): ${e.message}")
+            return
+        }
+        // Picks up a changed name or photo, and fills them in for sign-ins
+        // saved before the photo was stored.
+        try {
+            saveProfile(fetchUserInfo(token))
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not refresh the Google profile: ${e.message}")
         }
     }
 
@@ -148,16 +159,26 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
         }
         val info = fetchUserInfo(token)
         val email = info["email"] ?: throw IllegalStateException("No email in user info")
-        val name = info["name"]?.trim()?.takeIf { it.isNotEmpty() }
         val granted = result.grantedScopes.toSet().intersect(AppConfig.OAUTH_SCOPES.toSet())
         prefs.edit()
             .putString(KEY_ACCOUNT_EMAIL, email)
-            .putString(KEY_ACCOUNT_NAME, name)
             .putStringSet(KEY_GRANTED_SCOPES, granted)
             .apply()
         userEmail.value = email
-        userName.value = name
+        saveProfile(info)
         isSignedIn.value = true
+    }
+
+    /** Stores the name and photo from user info; both are absent without profile access. */
+    private fun saveProfile(info: Map<String, String>) {
+        val name = info["name"]?.trim()?.takeIf { it.isNotEmpty() }
+        val photo = info["picture"]?.takeIf { it.isNotBlank() }
+        prefs.edit()
+            .putString(KEY_ACCOUNT_NAME, name)
+            .putString(KEY_ACCOUNT_PHOTO, photo)
+            .apply()
+        userName.value = name
+        userPhotoUrl.value = photo
     }
 
     private fun reportSignInFailure(e: Exception) {
@@ -205,6 +226,7 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
         isSignedIn.value = false
         userEmail.value = null
         userName.value = null
+        userPhotoUrl.value = null
         // Without revoking, Play services keeps the grant and the next
         // sign-in would reuse this account without letting the user choose.
         if (email != null) {
@@ -231,7 +253,7 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
         return builder.build()
     }
 
-    /** The user info fields this app reads: `email`, and `name` with profile access. */
+    /** The user info fields this app reads: `email`, and `name` and `picture` with profile access. */
     private suspend fun fetchUserInfo(accessToken: String): Map<String, String> {
         val request = Request.Builder()
             .url(AppConfig.USER_INFO_ENDPOINT)
@@ -245,7 +267,7 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
             }
         }
         val obj = json.parseToJsonElement(text).jsonObject
-        return listOf("email", "name").mapNotNull { key -> obj[key]?.jsonPrimitive?.content?.let { key to it } }.toMap()
+        return listOf("email", "name", "picture").mapNotNull { key -> obj[key]?.jsonPrimitive?.content?.let { key to it } }.toMap()
     }
 
     private companion object {
@@ -253,6 +275,7 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
         const val KEY_ACCOUNT_EMAIL = "accountEmail"
         const val KEY_ACCOUNT_NAME = "accountName"
+        const val KEY_ACCOUNT_PHOTO = "accountPhoto"
         const val KEY_GRANTED_SCOPES = "grantedScopes"
         const val LEGACY_KEY_REFRESH_TOKEN = "refreshToken"
     }

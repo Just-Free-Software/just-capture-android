@@ -86,6 +86,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -125,6 +127,8 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
     val focusManager = LocalFocusManager.current
 
     val userEmail by graph.authManager.userEmail.collectAsState()
+    val userName by graph.authManager.userName.collectAsState()
+    val userPhotoUrl by graph.authManager.userPhotoUrl.collectAsState()
     val publicSharingBlocked by graph.uploadQueueManager.publicSharingBlocked.collectAsState()
     val quota by graph.driveStorageManager.quota.collectAsState()
     val forcedOut by graph.driveStorageManager.forcedOutOfStorage.collectAsState()
@@ -260,9 +264,9 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Avatar((userEmail ?: "?").take(1).uppercase())
+                    Avatar((userName ?: userEmail ?: "?").take(1).uppercase(), userPhotoUrl)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Google Account", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(userName ?: "Google Account", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         userEmail?.let { Text(it, color = AppColors.secondaryText, fontSize = 12.sp) }
                     }
                 }
@@ -836,7 +840,7 @@ private fun LinkRow(label: String, url: String) {
 
 /** The signed-in user's initial on the brand gradient. */
 @Composable
-private fun Avatar(initial: String) {
+private fun Avatar(initial: String, photoUrl: String?) {
     Box(
         modifier = Modifier
             .size(44.dp)
@@ -844,6 +848,22 @@ private fun Avatar(initial: String) {
             .background(AppColors.brandGradient),
         contentAlignment = Alignment.Center
     ) {
+        // The initial stays underneath, showing while the photo loads and
+        // if it can't (offline, no photo set).
         Text(initial, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        if (photoUrl != null) {
+            AsyncImage(
+                model = sizedGooglePhoto(photoUrl),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     }
 }
+
+/**
+ * Google photo links end in a size such as "=s96-c"; ask for one sharp at
+ * 44 dp on dense screens instead.
+ */
+private fun sizedGooglePhoto(url: String): String = url.replace(Regex("=s\\d+-c$"), "=s200-c")
