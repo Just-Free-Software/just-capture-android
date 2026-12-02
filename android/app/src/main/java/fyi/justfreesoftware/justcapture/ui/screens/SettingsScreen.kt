@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ScreenLockPortrait
@@ -46,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.LinearProgressIndicator
@@ -88,6 +90,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -127,6 +131,8 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
     val focusManager = LocalFocusManager.current
 
     val userEmail by graph.authManager.userEmail.collectAsState()
+    val userName by graph.authManager.userName.collectAsState()
+    val userPhotoUrl by graph.authManager.userPhotoUrl.collectAsState()
     val publicSharingBlocked by graph.uploadQueueManager.publicSharingBlocked.collectAsState()
     val quota by graph.driveStorageManager.quota.collectAsState()
     val forcedOut by graph.driveStorageManager.forcedOutOfStorage.collectAsState()
@@ -241,8 +247,17 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScreenTitle("Settings", modifier = Modifier.weight(1f))
-            IconButton(onClick = { showHelp = true }, modifier = Modifier.padding(end = 4.dp, top = 8.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = "How it works", tint = AppColors.accent)
+            // About as tall as the title beside it, so it's easy to spot and hit.
+            IconButton(
+                onClick = { showHelp = true },
+                modifier = Modifier.padding(end = 4.dp, top = 8.dp).size(56.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.HelpOutline,
+                    contentDescription = "How it works",
+                    tint = AppColors.accent,
+                    modifier = Modifier.size(36.dp)
+                )
             }
         }
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -265,9 +280,9 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Avatar((userEmail ?: "?").take(1).uppercase())
+                    Avatar((userName ?: userEmail ?: "?").take(1).uppercase(), userPhotoUrl)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Google Account", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(userName ?: "Google Account", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         userEmail?.let { Text(it, color = AppColors.secondaryText, fontSize = 12.sp) }
                     }
                 }
@@ -521,12 +536,17 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
 
     if (showHelp) {
         // Opens all the way, so the help can be read without dragging it up first.
+        val helpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showHelp = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppColors.background
+            sheetState = helpSheetState,
+            containerColor = AppColors.background,
+            // Stops below the status bar, so the clock and battery stay visible.
+            modifier = Modifier.statusBarsPadding()
         ) {
-            SettingsHelp()
+            SettingsHelp(onClose = {
+                scope.launch { helpSheetState.hide() }.invokeOnCompletion { showHelp = false }
+            })
         }
     }
 
@@ -548,14 +568,44 @@ fun SettingsScreen(graph: AppGraph, scrollTarget: SettingsSection? = null, onScr
 
 /** Longer explanations of the settings, kept out of the screen's footers. */
 @Composable
-private fun SettingsHelp() {
+private fun SettingsHelp(onClose: () -> Unit) {
+    // The close arrow stays in view above the scrolling help, so it's always
+    // clear how to close the sheet.
+    Column {
+        Row(
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "How It Works",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            // A filled circle, so it reads as a button rather than a decoration.
+            IconButton(
+                onClick = onClose,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = AppColors.accentContainer,
+                    contentColor = AppColors.accent
+                )
+            ) {
+                Icon(Icons.Filled.ExpandMore, contentDescription = "Close", modifier = Modifier.size(28.dp))
+            }
+        }
+        SettingsHelpContent()
+    }
+}
+
+@Composable
+private fun SettingsHelpContent() {
     Column(
         modifier = Modifier
             .verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("How It Works", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         HelpSection("Recording") {
             HelpRow(Icons.Filled.Videocam, "Saved as you go",
                 "Your video is saved in short clips. Each one uploads to your Google Drive as soon as it's done, " +
@@ -841,7 +891,7 @@ private fun LinkRow(label: String, url: String) {
 
 /** The signed-in user's initial on the brand gradient. */
 @Composable
-private fun Avatar(initial: String) {
+private fun Avatar(initial: String, photoUrl: String?) {
     Box(
         modifier = Modifier
             .size(44.dp)
@@ -849,6 +899,22 @@ private fun Avatar(initial: String) {
             .background(AppColors.brandGradient),
         contentAlignment = Alignment.Center
     ) {
+        // The initial stays underneath, showing while the photo loads and
+        // if it can't (offline, no photo set).
         Text(initial, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        if (photoUrl != null) {
+            AsyncImage(
+                model = sizedGooglePhoto(photoUrl),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     }
 }
+
+/**
+ * Google photo links end in a size such as "=s96-c"; ask for one sharp at
+ * 44 dp on dense screens instead.
+ */
+private fun sizedGooglePhoto(url: String): String = url.replace(Regex("=s\\d+-c$"), "=s200-c")

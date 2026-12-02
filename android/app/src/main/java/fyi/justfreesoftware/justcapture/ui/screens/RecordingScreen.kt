@@ -37,7 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
@@ -504,7 +504,7 @@ private fun ReadinessPills(
                 color = when {
                     locationWillBeSaved -> Color.White
                     savesLocation -> AppColors.record
-                    else -> AppColors.secondaryText
+                    else -> OverlayGray
                 },
                 label = when {
                     locationWillBeSaved -> "Location will be saved"
@@ -517,7 +517,7 @@ private fun ReadinessPills(
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 "Recording in $chunkSeconds-second clips",
-                color = AppColors.secondaryText,
+                color = OverlayGray,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -529,13 +529,19 @@ private fun ReadinessPills(
                 },
                 // Yellow only when notifications are on with nobody to send
                 // to; switching them off is a choice.
-                color = if (recipientCount == 0 && alertsEnabled) AppColors.warning else AppColors.secondaryText,
+                color = if (recipientCount == 0 && alertsEnabled) AppColors.warning else OverlayGray,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
             )
         }
     }
 }
+
+/**
+ * Secondary text over the camera. The app's warm gray reads as orange on top
+ * of the preview, so the overlay uses a neutral one.
+ */
+private val OverlayGray = Color(0xFFC4C4C4)
 
 @Composable
 private fun ReadinessPill(
@@ -679,11 +685,14 @@ private fun BottomControls(graph: AppGraph, cameraUnavailable: Boolean, onToggle
                 onClick = onToggleRecording
             )
             CircleControl(
-                icon = Icons.Filled.Cameraswitch,
+                icon = Icons.Filled.Cached,
                 tint = Color.White,
                 label = "Switch camera",
                 enabled = !cameraUnavailable,
-                onClick = camera::flipCamera
+                onClick = camera::flipCamera,
+                // The arrows leave more empty space than the torch, so they
+                // need a larger size to look as big.
+                iconSize = 30
             )
         }
     }
@@ -804,7 +813,14 @@ private fun EmailStatusLine(job: EmailJob) {
 }
 
 @Composable
-private fun CircleControl(icon: ImageVector, tint: Color, label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun CircleControl(
+    icon: ImageVector,
+    tint: Color,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    iconSize: Int = 24
+) {
     Box(
         modifier = Modifier
             .size(CONTROL_SIZE.dp)
@@ -815,7 +831,7 @@ private fun CircleControl(icon: ImageVector, tint: Color, label: String, enabled
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize.dp))
     }
 }
 

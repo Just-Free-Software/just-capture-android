@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -253,11 +254,9 @@ private fun SignInScreen(graph: AppGraph) {
                 modifier = Modifier.padding(top = 40.dp, start = 12.dp, end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Feature(
-                    Icons.Filled.CloudUpload,
-                    "As you record, each clip is uploaded to your Google Drive when you have a connection."
-                )
-                Feature(Icons.Filled.MarkEmailUnread, "The people you choose get an email with a link to watch.")
+                Feature(Icons.Filled.CloudUpload, "Uploads to Google Drive as you record")
+                Feature(Icons.Filled.WifiOff, "No connection? Saves your recording and tries again later")
+                Feature(Icons.Filled.MarkEmailUnread, "Emails your recipients a link to the Drive folder")
             }
 
             Spacer(Modifier.weight(1f))
@@ -314,13 +313,9 @@ private fun SignInScreen(graph: AppGraph) {
                 )
             }
 
-            Text(
-                "Just Capture asks for permission to save to Drive and send email from your Gmail account.",
-                color = AppColors.tertiaryText,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 14.dp, bottom = 24.dp, start = 16.dp, end = 16.dp)
-            )
+            // Matches the space above the terms, so they and the button sit
+            // midway between the feature list and the bottom of the screen.
+            Spacer(Modifier.weight(1f))
         }
     }
 
