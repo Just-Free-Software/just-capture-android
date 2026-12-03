@@ -11,11 +11,11 @@ import java.io.File
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,12 +69,16 @@ class UploadQueueManager(
     private val folderPreparers = mutableSetOf<String>()
 
     /**
-     * Every clip waiting on storage re-checks on its own timer, so they share
-     * one quota request per [SHARED_QUOTA_CHECK_INTERVAL_MS]. A long backlog
-     * would otherwise send a request per clip.
+     * While Drive is full, one shared check re-reads the free space on the
+     * same schedule as other retries ([RetryPolicy]: 5 s, doubling to 20 min).
+     * Every waiting clip waits on that check, so a backlog makes one request
+     * per step rather than one per clip: at most one every 20 min once it has
+     * settled. A returning connection cuts a wait short. Same as the iOS app.
      */
-    private var lastQuotaCheck: Pair<Long, Long?>? = null
-    private var quotaCheckTask: Deferred<Long?>? = null
+    private var storageCheck: Deferred<Long?>? = null
+
+    /** Checks since Drive was last seen with room, for the backoff. */
+    private var storageChecksWhileFull = 0
 
     /**
      * One in-flight Drive folder creation per session. Without this, the
@@ -188,29 +192,25 @@ class UploadQueueManager(
     /** Clears per-account state when the user signs out. */
     fun resetAccountState() {
         _publicSharingBlocked.value = false
-        lastQuotaCheck = null
+        storageChecksWhileFull = 0
     }
 
-    /**
-     * Free Drive space (null means unlimited), from a recent check if there
-     * is one. Failed checks aren't remembered, so the caller sees the error.
-     */
-    private suspend fun sharedAvailableBytes(): Long? {
-        lastQuotaCheck?.let { (checkedAtMs, available) ->
-            if (System.currentTimeMillis() - checkedAtMs < SHARED_QUOTA_CHECK_INTERVAL_MS) return available
+    /** Waits for the next shared check and returns the free space it found (null = unlimited). */
+    private suspend fun nextStorageCheck(): Long? {
+        storageCheck?.takeIf { it.isActive }?.let { return it.await() }
+        storageChecksWhileFull += 1
+        val delayMs = (RetryPolicy.delayForAttempt(storageChecksWhileFull) * 1000).toLong()
+        val check = scope.async(start = CoroutineStart.LAZY) {
+            network.waitForRestoredConnection(delayMs)
+            GoogleDriveService.getStorageQuota(authManager.validAccessToken()).availableBytes
         }
-        val task = quotaCheckTask?.takeIf { it.isActive } ?: scope.async {
-            val available = GoogleDriveService.getStorageQuota(authManager.validAccessToken()).availableBytes
-            lastQuotaCheck = System.currentTimeMillis() to available
-            available
-        }.also { quotaCheckTask = it }
-        return task.await()
+        storageCheck = check
+        return check.await()
     }
 
     /**
      * Creates the session's Drive folder right away (so the alert email can
-     * carry the link), retrying with backoff. Failures are non-fatal — the
-     * first chunk upload will try again.
+     * carry the link), retrying with backoff until it exists.
      */
     fun prepareFolder(sessionId: String) {
         if (sessionStore.session(sessionId)?.driveFolderId != null || !folderPreparers.add(sessionId)) return
@@ -228,10 +228,6 @@ class UploadQueueManager(
                             continue
                         }
                         attempt += 1
-                        if (attempt >= RetryPolicy.MAX_ATTEMPTS) {
-                            Log.e(TAG, "Failed to create Drive folder after $attempt attempts: ${e.message}")
-                            return@launch
-                        }
                         val delaySec = RetryPolicy.delayForAttempt(attempt)
                         Log.w(
                             TAG,
@@ -252,7 +248,6 @@ class UploadQueueManager(
             it.copy(status = UploadStatus.PENDING, uploadProgress = 0.0)
         }
         uploadTasks[chunkId] = scope.launch {
-            var quotaAttempt = 0
             // Busy or failing replies from Google in a row, for backoff. These
             // don't use up the clip's tries, so they're counted separately.
             var serverErrorStreak = 0
@@ -266,10 +261,12 @@ class UploadQueueManager(
                             driveFileId = fileId,
                             uploadProgress = 1.0,
                             uploadSessionUrl = null,
-                            uploadAttempts = 0
+                            uploadAttempts = 0,
+                            lastUploadError = null
                         )
                     }
                     storageExceeded.value = false
+                    storageChecksWhileFull = 0
                     onChunkUploaded?.invoke(chunk)
                     uploadTasks.remove(chunkId)
                     updatePlaylist(sessionId)
@@ -277,20 +274,17 @@ class UploadQueueManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: DriveException.StorageQuotaExceeded) {
-                    // Recording keeps going; the chunk stays queued. Freeing
-                    // space usually needs the user to act, so back off
-                    // exponentially, and between attempts just poll the
-                    // (cheap) quota endpoint instead of pushing the whole
-                    // file into a 403 again.
+                    // Recording keeps going; the chunk stays queued. Rather
+                    // than pushing the whole file into a 403 again, wait on
+                    // the (cheap) shared quota check until it fits.
                     sessionStore.updateChunk(sessionId, chunkId) {
                         it.copy(status = UploadStatus.PENDING, uploadProgress = 0.0)
                     }
                     storageExceeded.value = true
-                    quotaAttempt += 1
-                    waitForStorage(chunk, storageRetryDelay(quotaAttempt))
+                    waitForStorage(chunk)
                 } catch (e: DriveException.UploadFailed) {
                     if (!e.isTransientServerError) {
-                        if (recordFailedAttempt(sessionId, chunk, e)) return@launch
+                        recordFailedAttempt(sessionId, chunk, e)
                         continue
                     }
                     // Google was busy or had a hiccup. The retry asks Drive how
@@ -312,31 +306,27 @@ class UploadQueueManager(
                         network.waitForRestoredConnection(RetryPolicy.MAX_DELAY_MS)
                         continue
                     }
-                    if (recordFailedAttempt(sessionId, chunk, e)) return@launch
+                    recordFailedAttempt(sessionId, chunk, e)
                 }
             }
         }
     }
 
     /**
-     * Uses up one of the clip's tries, then waits before the next one.
-     * Returns true when the clip is out of tries and has been marked failed.
+     * Counts a failed try, then waits before the next one. Tries are never
+     * used up: past [RetryPolicy.MAX_ATTEMPTS] the clip retries every
+     * [RetryPolicy.MAX_DELAY_SEC] and shows as still trying.
      */
-    private suspend fun recordFailedAttempt(sessionId: String, chunk: VideoChunk, e: Exception): Boolean {
-        // Saved, so a clip that keeps failing across launches still runs out of tries.
+    private suspend fun recordFailedAttempt(sessionId: String, chunk: VideoChunk, e: Exception) {
+        // Saved, so a clip that keeps failing across launches keeps its pace.
         val attempt = chunk.uploadAttempts + 1
-        val failed = attempt >= RetryPolicy.MAX_ATTEMPTS
         sessionStore.updateChunk(sessionId, chunk.id) {
             it.copy(
-                status = if (failed) UploadStatus.FAILED else UploadStatus.PENDING,
+                status = UploadStatus.PENDING,
                 uploadProgress = 0.0,
-                uploadAttempts = attempt
+                uploadAttempts = attempt,
+                lastUploadError = e.message ?: e.javaClass.simpleName
             )
-        }
-        if (failed) {
-            Log.e(TAG, "Chunk ${chunk.index + 1} failed after $attempt attempts: ${e.message}")
-            uploadTasks.remove(chunk.id)
-            return true
         }
         val delaySec = RetryPolicy.delayForAttempt(attempt)
         Log.w(
@@ -344,7 +334,6 @@ class UploadQueueManager(
             "Upload attempt $attempt for chunk ${chunk.index + 1} failed, retrying in ${delaySec.toInt()}s: ${e.message}"
         )
         network.waitForRestoredConnection((delaySec * 1000).toLong())
-        return false
     }
 
     /**
@@ -383,14 +372,13 @@ class UploadQueueManager(
     }
 
     /** Waits, re-checking Drive every [delaySec], until the clip fits or the quota can't be read. */
-    private suspend fun waitForStorage(chunk: VideoChunk, delaySec: Double) {
-        Log.w(TAG, "Chunk ${chunk.index + 1} can't upload: Drive is full. Re-checking in ${delaySec.toInt() / 60} min.")
+    private suspend fun waitForStorage(chunk: VideoChunk) {
+        Log.w(TAG, "Chunk ${chunk.index + 1} can't upload: Drive is full. Waiting for space.")
         while (true) {
-            delay((delaySec * 1000).toLong())
             try {
                 // null = unlimited quota, always uploadable. Wait until this
                 // clip fits: a clip that can't fit would only be rejected again.
-                if ((sharedAvailableBytes() ?: Long.MAX_VALUE) >= maxOf(chunk.fileSizeBytes, 1L)) return
+                if ((nextStorageCheck() ?: Long.MAX_VALUE) >= maxOf(chunk.fileSizeBytes, 1L)) return
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -403,7 +391,7 @@ class UploadQueueManager(
     }
 
     fun retryChunk(sessionId: String, chunkId: String) {
-        sessionStore.updateChunkInMemory(sessionId, chunkId) { it.copy(uploadAttempts = 0) }
+        sessionStore.updateChunkInMemory(sessionId, chunkId) { it.copy(uploadAttempts = 0, lastUploadError = null) }
         enqueue(sessionId, chunkId)
     }
 
@@ -551,21 +539,5 @@ class UploadQueueManager(
 
     companion object {
         private const val TAG = "UploadQueueManager"
-
-        // Backoff for re-checking Drive after the quota is exhausted: a few
-        // minutes first, then doubling up to a cap, so clips start uploading
-        // soon after someone frees up space.
-        const val STORAGE_RETRY_INITIAL_DELAY_SEC = 5 * 60.0
-        const val STORAGE_RETRY_MAX_DELAY_SEC = 15 * 60.0
-        const val STORAGE_RETRY_FACTOR = 2.0
-        const val SHARED_QUOTA_CHECK_INTERVAL_MS = 5 * 60_000L
-
-        fun storageRetryDelay(quotaAttempt: Int): Double {
-            var delay = STORAGE_RETRY_INITIAL_DELAY_SEC
-            for (i in 1 until quotaAttempt.coerceAtLeast(1)) {
-                delay = minOf(STORAGE_RETRY_MAX_DELAY_SEC, delay * STORAGE_RETRY_FACTOR)
-            }
-            return delay
-        }
     }
 }

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,6 +7,13 @@ plugins {
     alias(libs.plugins.detekt)
     alias(libs.plugins.ktlint)
 }
+
+// API keys live in local.properties, which isn't committed. See README.md.
+val localProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+
+fun localKey(name: String): String = localProperties.getProperty(name, "").trim()
 
 android {
     namespace = "fyi.justfreesoftware.justcapture"
@@ -18,6 +27,10 @@ android {
         versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "DRIVE_API_KEY", "\"${localKey("DRIVE_API_KEY")}\"")
+        buildConfigField("String", "MAPS_API_KEY", "\"${localKey("MAPS_API_KEY")}\"")
+        manifestPlaceholders["mapsApiKey"] = localKey("MAPS_API_KEY")
     }
 
     buildTypes {
@@ -35,6 +48,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
@@ -77,6 +91,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.play.services.auth)
+    implementation(libs.maps.compose)
     implementation(libs.androidx.work.runtime.ktx)
 
     implementation(libs.androidx.media3.exoplayer)

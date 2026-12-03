@@ -1,5 +1,7 @@
 package fyi.justfreesoftware.justcapture.config
 
+import fyi.justfreesoftware.justcapture.BuildConfig
+
 object AppConfig {
     const val PROFILE_SCOPE = "https://www.googleapis.com/auth/userinfo.profile"
 
@@ -23,9 +25,10 @@ object AppConfig {
      * Google Cloud API key used to read folders other people shared as
      * "anyone with the link". Restrict it to the Drive API and this app's
      * package + signing certificate in Cloud Console; it ships in the app,
-     * so treat it as public.
+     * so treat it as public. Set as `DRIVE_API_KEY` in `local.properties`,
+     * which isn't committed.
      */
-    const val DRIVE_API_KEY = "AIzaSyBpcpUL9tcq_13Jnl-CE9qpu0VcO6ZtR9Q"
+    val DRIVE_API_KEY: String = BuildConfig.DRIVE_API_KEY
 
     const val USER_INFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
 

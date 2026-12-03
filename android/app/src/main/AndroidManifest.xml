@@ -22,6 +22,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.JustCapture">
 
+        <!-- From MAPS_API_KEY in local.properties. Without it the location
+             card shows its list of points but no map. -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="${mapsApiKey}" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

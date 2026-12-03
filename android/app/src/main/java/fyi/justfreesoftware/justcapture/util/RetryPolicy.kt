@@ -4,9 +4,10 @@ import kotlin.math.min
 
 /**
  * Retry policy shared by the upload + email queues. Delays grow exponentially
- * up to [MAX_DELAY_SEC], capping the inter-attempt gap so a transient outage
- * doesn't turn into a freeze. Total budget across all [MAX_ATTEMPTS] is roughly
- * the time to drain one full outage cycle.
+ * up to [MAX_DELAY_SEC], capping the gap so a transient outage doesn't turn
+ * into a freeze. Nothing gives up: after [MAX_ATTEMPTS] failed tries, work
+ * keeps retrying every [MAX_DELAY_SEC] and is flagged as still trying in the
+ * UI. Worst case under constant failure: one try per clip or email per 20 min.
  */
 object RetryPolicy {
     const val INITIAL_DELAY_SEC = 5.0

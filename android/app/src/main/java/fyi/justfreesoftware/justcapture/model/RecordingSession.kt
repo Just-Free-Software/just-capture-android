@@ -3,6 +3,7 @@ package fyi.justfreesoftware.justcapture.model
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import fyi.justfreesoftware.justcapture.util.RetryPolicy
 import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 
@@ -31,10 +32,25 @@ data class VideoChunk(
      */
     val uploadSessionUrl: String? = null,
     /** Failed tries while online since the last success or manual retry. */
-    val uploadAttempts: Int = 0
+    val uploadAttempts: Int = 0,
+    /** Why the last counted try failed, shown once the clip is still trying. */
+    val lastUploadError: String? = null
 ) {
     val fileName: String
         get() = localPath.substringAfterLast('/')
+
+    /**
+     * Has used up [RetryPolicy.MAX_ATTEMPTS] tries without landing. Uploads
+     * never give up, but past that point a lasting problem (signed out, a
+     * folder deleted in Drive) is likely, so the clip is flagged.
+     */
+    val isStillTrying: Boolean
+        get() = (status == UploadStatus.PENDING || status == UploadStatus.UPLOADING) &&
+            uploadAttempts >= RetryPolicy.MAX_ATTEMPTS
+
+    /** Failed for good (its file is gone) or still trying: worth a look. */
+    val needsAttention: Boolean
+        get() = status == UploadStatus.FAILED || isStillTrying
 }
 
 /** A location reading and when it was taken (wall clock). */
@@ -186,11 +202,14 @@ data class RecordingSession(
     val uploadedCount: Int
         get() = chunks.count { it.status == UploadStatus.UPLOADED }
 
+    /** Clips that failed for good or are still trying after many tries. */
     val failedCount: Int
-        get() = chunks.count { it.status == UploadStatus.FAILED }
+        get() = chunks.count { it.needsAttention }
 
     val queuedCount: Int
-        get() = chunks.count { it.status == UploadStatus.PENDING || it.status == UploadStatus.UPLOADING }
+        get() = chunks.count {
+            (it.status == UploadStatus.PENDING || it.status == UploadStatus.UPLOADING) && !it.isStillTrying
+        }
 
     val totalCount: Int
         get() = chunks.size

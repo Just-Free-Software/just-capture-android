@@ -20,8 +20,10 @@ Package: `fyi.justfreesoftware.justcapture`
   in order. A retry continues the same Drive upload where it stopped, and
   being offline doesn't use up a clip's retries. Folders stay private, and
   are set to "anyone with the link" only when an email is queued for that
-  recording. If Drive fills up, clips wait on the phone and the app tries
-  again once they fit.
+  recording. Retries back off from 5 s to every 20 min and never give up;
+  after 10 failed tries a clip or email shows as "Still trying" with its last
+  error and a Retry button. If Drive fills up, clips wait on the phone and one
+  shared check on the same schedule tells them when they fit.
 - **In the background** — after you leave the app, a WorkManager job brings
   it back when there's a connection to finish uploads and emails. Finished
   clips that a crash left unlisted are picked up at the next launch.
@@ -37,7 +39,7 @@ Package: `fyi.justfreesoftware.justcapture`
 - **My Clips** — sessions with upload status, a clip grid with thumbnails,
   retry, the starting location, open in Drive, play the whole session back
   (from the clips still on the phone, downloading only missing ones) with
-  the saved location trail, and the notification email outbox.
+  the saved location trail on a map, and the notification email outbox.
 - **Watch** — paste a Drive folder link someone shared with you to download
   and play it back to back; saved folders show when new clips have arrived.
 - **Settings** — clip length, save location, recipients (with a test email), email subject
@@ -81,9 +83,25 @@ The recorder has an instrumented test that records on the device's camera
   signing key (Play Console → Test and release → App integrity). A build
   signed with an unregistered key fails to sign in, and Logcat shows a
   `DEVELOPER_ERROR` from `GoogleAuthManager`.
-- **Watch tab** reads shared folders anonymously with the API key in
-  `AppConfig.DRIVE_API_KEY`. Requests send `X-Android-Package` and
-  `X-Android-Cert`, so if the key is restricted to apps, add an Android
+- **API keys** are read from `android/local.properties`, which isn't
+  committed, and put into the build. Create it with:
+
+  ```
+  DRIVE_API_KEY=your-drive-key
+  MAPS_API_KEY=your-maps-key
+  ```
+
+  Both ship inside the app, so treat them as public and restrict them in
+  Cloud Console (APIs & Services → Credentials). Either can be left empty:
+  without `DRIVE_API_KEY` the Watch tab can't open shared links, and without
+  `MAPS_API_KEY` the location card shows its list of points but no map.
+- **`DRIVE_API_KEY`** reads shared folders anonymously in the Watch tab.
+  Restrict it to the **Google Drive API** only. Requests send
+  `X-Android-Package` and `X-Android-Cert`, so also add an Android app
   restriction for `fyi.justfreesoftware.justcapture` with your signing
   certificate's SHA-1 (debug and release), or the Watch tab reports that
   Google rejected the key.
+- **`MAPS_API_KEY`** draws the route map in the location card. Use a separate
+  key, restricted to **Maps SDK for Android** only, plus the same Android app
+  restriction. Map loads in the Maps SDK for Android have no charge, but the
+  project needs a billing account; a small budget alert is worth setting.

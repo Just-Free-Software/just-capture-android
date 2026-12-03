@@ -1,11 +1,13 @@
 package fyi.justfreesoftware.justcapture
 
 import fyi.justfreesoftware.justcapture.config.EmailSettings
+import fyi.justfreesoftware.justcapture.model.UploadStatus
+import fyi.justfreesoftware.justcapture.model.VideoChunk
 import fyi.justfreesoftware.justcapture.services.DriveException
 import fyi.justfreesoftware.justcapture.services.DriveStorageManager
 import fyi.justfreesoftware.justcapture.services.DriveStorageQuota
 import fyi.justfreesoftware.justcapture.services.GoogleDriveService
-import fyi.justfreesoftware.justcapture.services.UploadQueueManager
+import fyi.justfreesoftware.justcapture.util.RetryPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,11 +53,22 @@ class StorageAndUploadTest {
     }
 
     @Test
-    fun storageRecheckBacksOffToFifteenMinutes() {
-        assertEquals(5 * 60.0, UploadQueueManager.storageRetryDelay(1), 0.0)
-        assertEquals(10 * 60.0, UploadQueueManager.storageRetryDelay(2), 0.0)
-        assertEquals(15 * 60.0, UploadQueueManager.storageRetryDelay(3), 0.0)
-        assertEquals(15 * 60.0, UploadQueueManager.storageRetryDelay(20), 0.0)
+    fun retriesBackOffToTwentyMinutesAndKeepGoing() {
+        // Shared by uploads, emails and the Drive-full check.
+        assertEquals(5.0, RetryPolicy.delayForAttempt(1), 0.0)
+        assertEquals(10.0, RetryPolicy.delayForAttempt(2), 0.0)
+        assertEquals(20 * 60.0, RetryPolicy.delayForAttempt(RetryPolicy.MAX_ATTEMPTS), 0.0)
+        assertEquals(20 * 60.0, RetryPolicy.delayForAttempt(100), 0.0)
+    }
+
+    @Test
+    fun clipIsFlaggedOnceItHasUsedItsTries() {
+        val chunk = VideoChunk(id = "c", index = 0, localPath = "/x/chunk_0.mp4", createdAtEpochMs = 0)
+        assertFalse(chunk.copy(uploadAttempts = RetryPolicy.MAX_ATTEMPTS - 1).isStillTrying)
+        assertTrue(chunk.copy(uploadAttempts = RetryPolicy.MAX_ATTEMPTS).isStillTrying)
+        assertTrue(chunk.copy(uploadAttempts = RetryPolicy.MAX_ATTEMPTS).needsAttention)
+        assertFalse(chunk.copy(uploadAttempts = RetryPolicy.MAX_ATTEMPTS, status = UploadStatus.UPLOADED).isStillTrying)
+        assertTrue(chunk.copy(status = UploadStatus.FAILED).needsAttention)
     }
 
     @Test
