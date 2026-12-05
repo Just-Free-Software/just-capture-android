@@ -43,11 +43,11 @@ import kotlinx.coroutines.launch
 class AppGraph(context: Context, val appScope: CoroutineScope) {
     val settings = Settings(context)
     val sessionStore = SessionStore(context)
-    val authManager = GoogleAuthManager(context, appScope)
+    val networkMonitor = NetworkMonitor(context, appScope)
+    val authManager = GoogleAuthManager(context, appScope) { networkMonitor.isOnline }
     val cameraManager = CameraManager(context, appScope)
     val locationManager = LocationManager(context, appScope) { settings.includeLocationInEmail }
     val driveStorageManager = DriveStorageManager(sessionStore, authManager, appScope)
-    val networkMonitor = NetworkMonitor(context, appScope)
     val emailQueueManager =
         EmailQueueManager(context, sessionStore, authManager, locationManager, networkMonitor, appScope)
     val uploadQueueManager = UploadQueueManager(sessionStore, authManager, networkMonitor, appScope)
