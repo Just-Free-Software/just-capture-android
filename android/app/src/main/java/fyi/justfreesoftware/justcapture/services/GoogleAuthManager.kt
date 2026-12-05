@@ -45,7 +45,12 @@ class NotSignedInException : Exception("Not signed in")
  * expects each platform to use its own client type, and blocks custom-scheme
  * redirects for Android clients, so that flow couldn't be kept.
  */
-class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
+class GoogleAuthManager(
+    context: Context,
+    private val scope: CoroutineScope,
+    /** Whether the phone has a connection; sign-in can't work without one. */
+    private val isOnline: () -> Boolean = { true },
+) {
     val isSignedIn = MutableStateFlow(false)
     val isAuthenticating = MutableStateFlow(false)
     val userEmail = MutableStateFlow<String?>(null)
@@ -113,8 +118,13 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
      */
     fun signIn(showScreen: (IntentSenderRequest) -> Unit) {
         if (isAuthenticating.value) return
-        isAuthenticating.value = true
         signInError.value = null
+        // Offline, Play services' screens fail or close without saying why.
+        if (!isOnline()) {
+            signInError.value = OFFLINE_MESSAGE
+            return
+        }
+        isAuthenticating.value = true
         scope.launch {
             try {
                 val result = authClient.authorize(request(account = null)).await()
@@ -136,8 +146,12 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
     /** Called with the result of the screen [signIn] launched. */
     suspend fun handleSignInResult(resultCode: Int, data: Intent?) {
         try {
-            // Backing out of the account picker isn't worth an alert.
-            if (resultCode != Activity.RESULT_OK || data == null) return
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                // Backing out of the account picker isn't worth an alert, but
+                // losing the connection while it was open closes it too.
+                if (!isOnline()) signInError.value = OFFLINE_MESSAGE
+                return
+            }
             finishSignIn(authClient.getAuthorizationResultFromIntent(data))
         } catch (e: Exception) {
             reportSignInFailure(e)
@@ -193,8 +207,8 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
             )
             else -> Log.e(TAG, "Sign-in failed", e)
         }
-        signInError.value = if (status == CommonStatusCodes.NETWORK_ERROR) {
-            "Couldn't reach Google. Check your connection and try again."
+        signInError.value = if (status == CommonStatusCodes.NETWORK_ERROR || !isOnline()) {
+            OFFLINE_MESSAGE
         } else {
             "Google sign-in failed. Try again."
         }
@@ -210,6 +224,9 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
         val email = prefs.getString(KEY_ACCOUNT_EMAIL, null) ?: throw NotSignedInException()
         val result = authClient.authorize(request(Account(email, GOOGLE_ACCOUNT_TYPE), tokenScopes())).await()
         if (result.hasResolution()) {
+            // Offline, Play services can ask for the user even though the
+            // grant is fine, so only a connected answer counts as revoked.
+            if (!isOnline()) throw IllegalStateException("Offline; can't confirm the sign-in")
             // The user revoked access, or the account left the phone. Only
             // the sign-in screen can fix that, and background work can't
             // show it.
@@ -272,6 +289,8 @@ class GoogleAuthManager(context: Context, private val scope: CoroutineScope) {
 
     private companion object {
         const val TAG = "GoogleAuthManager"
+        const val OFFLINE_MESSAGE =
+            "You're offline. Connect to Wi-Fi or mobile data to sign in with Google."
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
         const val KEY_ACCOUNT_EMAIL = "accountEmail"
         const val KEY_ACCOUNT_NAME = "accountName"
