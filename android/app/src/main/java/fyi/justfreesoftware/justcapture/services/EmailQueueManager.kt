@@ -25,10 +25,10 @@ import kotlinx.serialization.json.Json
 /**
  * Persistent outbox for alert emails. Jobs are stored to disk
  * (email_jobs.json) so they survive a kill/relaunch mid-outage; unsent jobs
- * are resumed after sign-in. Each send is retried with exponential backoff up
- * to RetryPolicy.MAX_ATTEMPTS tries while online; after that the job is left
- * FAILED until the app next retries failed work or the user retries it from
- * My Clips.
+ * are resumed after sign-in. Each send is retried with exponential backoff,
+ * then every RetryPolicy.MAX_DELAY_SEC, until it goes out or the app stops.
+ * Jobs past RetryPolicy.MAX_ATTEMPTS show as still trying, with a Retry
+ * button in My Clips. FAILED is only left on jobs saved by older versions.
  *
  * The job list is only mutated on the main thread ([scope] is
  * Main.immediate); file writes go to a single-threaded IO context.
@@ -230,9 +230,8 @@ class EmailQueueManager(
     private fun startSending(jobId: String) {
         activeTasks.remove(jobId)?.cancel()
         activeTasks[jobId] = scope.launch {
-            // Tries left are counted per run, unlike the job's `attempts`, so a
-            // job restarted later isn't down to its last try. Offline tries
-            // don't count.
+            // Failures in this run, for backoff, so a job restarted later
+            // tries again soon. Offline tries don't count.
             var failures = 0
             while (true) {
                 val queued = job(jobId) ?: return@launch
@@ -284,13 +283,9 @@ class EmailQueueManager(
                         network.waitForRestoredConnection(RetryPolicy.MAX_DELAY_MS)
                         continue
                     }
+                    // Never gives up: past MAX_ATTEMPTS the delay stays at
+                    // MAX_DELAY_SEC and the job shows as still trying.
                     failures += 1
-                    if (failures >= RetryPolicy.MAX_ATTEMPTS) {
-                        updateJob(jobId) { it.copy(status = EmailStatus.FAILED) }
-                        Log.e(TAG, "Email for session ${job.sessionId} failed after $failures attempts: ${e.message}")
-                        activeTasks.remove(jobId)
-                        return@launch
-                    }
                     updateJob(jobId) { it.copy(status = EmailStatus.PENDING) }
                     val delaySec = RetryPolicy.delayForAttempt(failures)
                     Log.w(TAG, "Email attempt $failures failed, retrying in ${delaySec.toInt()}s: ${e.message}")

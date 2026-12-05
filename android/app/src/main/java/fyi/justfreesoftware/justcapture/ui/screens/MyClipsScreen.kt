@@ -214,7 +214,7 @@ private fun Summary(sessions: List<RecordingSession>) {
             Modifier.weight(1f)
         )
         StatView(
-            "Failed",
+            "Stuck",
             "$totalFailed",
             if (totalFailed >
                 0
@@ -355,7 +355,7 @@ private fun SessionDetailScreen(graph: AppGraph, session: RecordingSession, onBa
                     },
                     onPlay = { playingFromDrive = true },
                     onRetryFailed = {
-                        session.chunks.filter { it.status == UploadStatus.FAILED }
+                        session.chunks.filter { it.needsAttention }
                             .forEach { graph.uploadQueueManager.retryChunk(session.id, it.id) }
                     }
                 )
@@ -467,7 +467,7 @@ private fun OverviewCard(
                 Modifier.weight(1f)
             )
             StatView(
-                "Failed",
+                "Stuck",
                 "${session.failedCount}",
                 if (session.failedCount >
                     0
@@ -569,7 +569,11 @@ private fun EmailJobRow(job: EmailJob, onRetry: () -> Unit) {
         EmailStatus.PENDING -> if (job.attempts == 0) {
             Triple("Queued", Icons.Filled.Schedule, AppColors.warning)
         } else {
-            Triple("Retrying · attempt ${job.attempts}", Icons.Filled.History, AppColors.warning)
+            Triple(
+                (if (job.isStillTrying) "Still trying" else "Retrying") + " · attempt ${job.attempts}",
+                Icons.Filled.History,
+                AppColors.warning
+            )
         }
 
         EmailStatus.SENDING -> Triple("Sending…", Icons.AutoMirrored.Filled.Send, AppColors.accent)
@@ -596,7 +600,7 @@ private fun EmailJobRow(job: EmailJob, onRetry: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (job.status == EmailStatus.FAILED) {
+        if (job.status == EmailStatus.FAILED || job.isStillTrying) {
             TextButton(onClick = onRetry) { Text("Retry", color = AppColors.warning, fontWeight = FontWeight.SemiBold) }
         }
     }
@@ -617,9 +621,7 @@ private fun ChunkTile(chunk: VideoChunk, onPlay: () -> Unit, onRetry: () -> Unit
             .clip(shape)
             .border(
                 1.dp,
-                if (chunk.status ==
-                    UploadStatus.FAILED
-                ) {
+                if (chunk.needsAttention) {
                     AppColors.record.copy(alpha = 0.7f)
                 } else {
                     AppColors.stroke
@@ -627,13 +629,14 @@ private fun ChunkTile(chunk: VideoChunk, onPlay: () -> Unit, onRetry: () -> Unit
                 shape
             )
             .combinedClickable(
-                enabled = localFileExists || chunk.status == UploadStatus.FAILED,
+                enabled = localFileExists || chunk.needsAttention,
                 onClick = { if (localFileExists) onPlay() else menuOpen = true },
                 onLongClick = { menuOpen = true }
             )
             .semantics {
                 contentDescription =
-                    "Clip ${chunk.index + 1}, ${Formatters.duration(chunk.durationSec)}, ${chunk.status.label}"
+                    "Clip ${chunk.index + 1}, ${Formatters.duration(chunk.durationSec)}, " +
+                        if (chunk.isStillTrying) "Still trying" else chunk.status.label
             }
     ) {
         ChunkThumbnail(chunk.localPath, Modifier.fillMaxSize())
@@ -666,9 +669,9 @@ private fun ChunkTile(chunk: VideoChunk, onPlay: () -> Unit, onRetry: () -> Unit
                 .padding(5.dp)
         ) {
             Icon(
-                chunk.status.icon,
+                if (chunk.isStillTrying) Icons.Filled.History else chunk.status.icon,
                 contentDescription = null,
-                tint = chunk.status.color,
+                tint = if (chunk.isStillTrying) AppColors.warning else chunk.status.color,
                 modifier = Modifier.size(14.dp)
             )
         }
@@ -717,7 +720,15 @@ private fun ChunkTile(chunk: VideoChunk, onPlay: () -> Unit, onRetry: () -> Unit
                     }
                 )
             }
-            if (chunk.status == UploadStatus.FAILED) {
+            val lastError = chunk.lastUploadError
+            if (chunk.isStillTrying && lastError != null) {
+                DropdownMenuItem(
+                    text = { Text("Still trying. Last error: $lastError") },
+                    enabled = false,
+                    onClick = {}
+                )
+            }
+            if (chunk.needsAttention) {
                 DropdownMenuItem(
                     text = { Text("Retry Upload") },
                     leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },

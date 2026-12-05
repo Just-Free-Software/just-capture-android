@@ -642,8 +642,8 @@ private fun SettingsHelpContent() {
         HelpSection("Storage") {
             HelpRow(Icons.Filled.PhoneAndroid, "Clips stay on your phone",
                 "To free up space, delete old recordings in My Clips.")
-            HelpRow(Icons.Filled.CloudDone, "Your Drive is never touched",
-                "Just Capture never deletes anything from your Google Drive.")
+            HelpRow(Icons.Filled.CloudDone, "Your Drive copy stays",
+                "Deleting a clip from My Clips doesn't delete its folder on Google Drive.")
         }
     }
 }

@@ -45,7 +45,7 @@ val RecordingSession.statusSummary: StatusSummary
     get() = when {
         isActive -> StatusSummary("Live", Icons.Filled.FiberManualRecord, AppColors.record)
         totalCount == 0 -> StatusSummary("Empty", Icons.Filled.Inbox, AppColors.tertiaryText)
-        failedCount > 0 -> StatusSummary("$failedCount failed", Icons.Filled.Warning, AppColors.warning)
+        failedCount > 0 -> StatusSummary("$failedCount stuck", Icons.Filled.Warning, AppColors.warning)
         queuedCount > 0 -> StatusSummary("Uploading", Icons.Filled.ArrowCircleUp, AppColors.accent)
         else -> StatusSummary("Backed up", Icons.Filled.CloudDone, AppColors.success)
     }

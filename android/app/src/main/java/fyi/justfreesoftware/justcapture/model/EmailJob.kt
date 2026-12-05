@@ -1,5 +1,6 @@
 package fyi.justfreesoftware.justcapture.model
 
+import fyi.justfreesoftware.justcapture.util.RetryPolicy
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -39,4 +40,11 @@ data class EmailJob(
      * never owe a follow-up of their own.
      */
     val isLinkFollowUp: Boolean = false
-)
+) {
+    /**
+     * Not sent after [RetryPolicy.MAX_ATTEMPTS] tries. Sending never gives
+     * up, but the job is flagged so a lasting problem can be seen and retried now.
+     */
+    val isStillTrying: Boolean
+        get() = status != EmailStatus.SENT && status != EmailStatus.FAILED && attempts >= RetryPolicy.MAX_ATTEMPTS
+}
