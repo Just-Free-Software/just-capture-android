@@ -17,7 +17,7 @@ fun localKey(name: String): String = localProperties.getProperty(name, "").trim(
 
 android {
     namespace = "fyi.justfreesoftware.justcapture"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "fyi.justfreesoftware.justcapture"
@@ -106,7 +106,7 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.androidx.test.ext.junit)
