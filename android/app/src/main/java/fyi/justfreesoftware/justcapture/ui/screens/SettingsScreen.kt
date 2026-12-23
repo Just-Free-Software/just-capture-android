@@ -12,34 +12,37 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.SignalCellularAlt
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.ScreenLockPortrait
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,9 +51,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -58,6 +61,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,37 +72,33 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.ContentScale
-import coil3.compose.AsyncImage
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import fyi.justfreesoftware.justcapture.AppGraph
 import fyi.justfreesoftware.justcapture.config.AppConfig
 import fyi.justfreesoftware.justcapture.config.EmailSettings
@@ -600,6 +600,7 @@ private fun SettingsHelp(onClose: () -> Unit) {
 
 @Composable
 private fun SettingsHelpContent() {
+    val uriHandler = LocalUriHandler.current
     Column(
         modifier = Modifier
             .verticalScroll(rememberScrollState())
@@ -608,42 +609,42 @@ private fun SettingsHelpContent() {
     ) {
         HelpSection("Recording") {
             HelpRow(Icons.Filled.Videocam, "Saved as you go",
-                "Your video is saved in short clips. Each one uploads to your Google Drive as soon as it's done, " +
-                    "so what's uploaded stays safe even if you lose your phone.")
+                "Video is recorded in short clips, and each one uploads to your Google Drive as soon as it's done.")
+            HelpRow(Icons.Filled.Refresh, "Uploads retry on their own",
+                "If an upload fails, Just Capture keeps trying. If it still can't get through, tap Retry in My Clips.")
             HelpRow(Icons.Filled.LocationOn, "Your location",
-                "With Save location on, the app notes where you are when you start and after each clip. " +
-                    "It's kept on your phone and in your Drive.")
-            HelpRow(Icons.Filled.SignalCellularAlt, "If your signal is bad",
-                "Each clip is saved on your phone first, so nothing is lost while you're offline. Uploads and emails " +
-                    "that don't go through are tried again, waiting a little longer each time, up to 20 minutes " +
-                    "between tries. When your connection comes back, they start again right away. Anything still " +
-                    "waiting keeps trying after you leave the app, as long as your phone is on and the app hasn't " +
-                    "been force-closed.")
-        }
-        HelpSection("What Can Stop a Recording") {
-            HelpRow(Icons.Filled.Call, "Phone calls",
-                "A call can take over the camera or microphone, which can cut out the sound or stop the recording. " +
-                    "After a call, check that you're still recording.", AppColors.warning)
-            HelpRow(Icons.Filled.ScreenLockPortrait, "Leaving the app",
-                "Recording only works while Just Capture is on screen. Switching apps, going home, or locking your " +
-                    "phone stops it. The screen stays on while you record, so it won't go to sleep on its own. " +
-                    "Clips you've already recorded still upload.", AppColors.warning)
+                "With Save location on, where you are is saved with each recording, on your phone and in your Drive.")
+            HelpRow(Icons.Filled.Warning, "Keep the app open",
+                "Leaving the app or locking your phone stops recording. A phone call can too, so check afterward.",
+                AppColors.warning)
         }
         HelpSection("Notifying People") {
             HelpRow(Icons.Filled.Email, "An email when you start",
-                "The people you add get an email from your Gmail with a link to your recording.")
-            HelpRow(Icons.AutoMirrored.Filled.Chat, "What it says",
-                "When you started, your message, and your location if it's on. Type [your_name] and it shows your name.")
+                "The people you add get an email from your Gmail with a link to your recording, your message, " +
+                    "and your location if it's on.")
             HelpRow(Icons.Filled.CloudOff, "If your Drive fills up",
-                "They get an email when it's almost full, or once it's full. Just Capture keeps trying, so if space is freed or someone adds " +
-                    "storage to your Google account, like whoever manages your family plan, the rest of your clips " +
-                    "upload on their own. This works as long as your phone is on and the app hasn't been force-closed.")
+                "They're told, and the rest of your clips upload once there's space again.")
         }
         HelpSection("Storage") {
             HelpRow(Icons.Filled.PhoneAndroid, "Clips stay on your phone",
-                "To free up space, delete old recordings in My Clips.")
+                "Delete old recordings in My Clips to free up space.")
             HelpRow(Icons.Filled.CloudDone, "Your Drive copy stays",
                 "Deleting a clip from My Clips doesn't delete its folder on Google Drive.")
+        }
+        TextButton(
+            onClick = { runCatching { uriHandler.openUri(AppConfig.HOMEPAGE_URL) } },
+            modifier = Modifier
+                .padding(top = 16.dp)
+                .align(Alignment.CenterHorizontally)
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = null,
+                tint = AppColors.accent,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("More details on the website", color = AppColors.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -685,10 +686,6 @@ private fun appVersion(context: android.content.Context): String {
 private const val SCROLL_TO_TARGET_DELAY_MS = 150L
 private const val RECIPIENT_SEPARATORS = ",; \n\t"
 
-/**
- * One accepted notification address: a round initial, the address, and a
- * button to remove it.
- */
 /**
  * One box holding the added addresses as chips with the typing spot after
  * them, like the To line of an email. Backspace in an empty spot removes the
@@ -778,6 +775,10 @@ private fun RecipientField(
     }
 }
 
+/**
+ * One accepted notification address: a round initial, the address, and a
+ * button to remove it.
+ */
 @Composable
 private fun RecipientChip(address: String, isValid: Boolean, onRemove: () -> Unit) {
     val color = if (isValid) AppColors.accent else AppColors.record
