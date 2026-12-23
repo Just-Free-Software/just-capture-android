@@ -1,6 +1,12 @@
 package fyi.justfreesoftware.justcapture
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager as SystemCameraManager
+import android.hardware.camera2.CameraMetadata
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.util.Log
@@ -13,11 +19,15 @@ import androidx.test.rule.GrantPermissionRule
 import fyi.justfreesoftware.justcapture.model.VideoChunk
 import fyi.justfreesoftware.justcapture.services.CameraManager
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -158,5 +168,87 @@ class ChunkRecordingTest {
                 it.name.endsWith(".partial.mp4")
             }
         )
+    }
+
+    private fun emptyDirectory(name: String) = File(context.cacheDir, name).apply {
+        deleteRecursively()
+        mkdirs()
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!onMain(condition) && System.currentTimeMillis() < deadline) Thread.sleep(100)
+    }
+
+    /** Opens the back camera the way another app would, which disconnects whoever has it. */
+    @SuppressLint("MissingPermission")
+    private fun takeCamera(): CameraDevice {
+        val system = context.getSystemService(Context.CAMERA_SERVICE) as SystemCameraManager
+        val id = system.cameraIdList.first {
+            system.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
+                CameraMetadata.LENS_FACING_BACK
+        }
+        val opened = CompletableFuture<CameraDevice>()
+        system.openCamera(
+            id,
+            context.mainExecutor,
+            object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    opened.complete(device)
+                }
+
+                override fun onDisconnected(device: CameraDevice) = device.close()
+
+                override fun onError(device: CameraDevice, error: Int) = device.close()
+            }
+        )
+        return opened.get(10, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun recordsAfterTheCameraWasTakenWhileIdle() {
+        val chunks = CopyOnWriteArrayList<VideoChunk>()
+        val scope = MainScope()
+        val owner = TestOwner()
+        val camera = onMain {
+            CameraManager(context, scope).also {
+                it.onChunkCompleted = { chunk -> chunks += chunk }
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                it.setupSession(owner)
+            }
+        }
+        Thread.sleep(2_000)
+        val taken = takeCamera()
+        Thread.sleep(1_000)
+
+        onMain { camera.startRecording(10.0, emptyDirectory("taken-test")) }
+        Thread.sleep(5_000)
+        onMain { camera.stopRecording() }
+        waitUntil(15_000) { !camera.isFinishing }
+        Thread.sleep(300)
+
+        val error = onMain { camera.recordingError }
+        taken.close()
+        onMain {
+            owner.registry.currentState = Lifecycle.State.DESTROYED
+            scope.cancel()
+        }
+        assertNull("Recording error: $error", error)
+        assertEquals(1, chunks.size)
+        assertTrue(inspect(File(chunks[0].localPath)).videoSamples > 0)
+    }
+
+    @Test
+    fun reportsWhenTheCameraNeverStarts() {
+        val scope = MainScope()
+        // Never set up, so there's no camera to record from.
+        val camera = onMain {
+            CameraManager(context, scope).also { it.startRecording(10.0, emptyDirectory("none-test")) }
+        }
+        waitUntil(15_000) { !camera.isRecording && !camera.isFinishing }
+        val (recording, error) = onMain { camera.isRecording to camera.recordingError }
+        onMain { scope.cancel() }
+        assertFalse("Still shows as recording", recording)
+        assertNotNull("The user wasn't told", error)
     }
 }

@@ -106,6 +106,9 @@ object GoogleDriveService {
         data object PublicLink : ReadAccess
     }
 
+    /** Drive's reasons for refusing a folder that belongs to another account. */
+    private val NO_ACCESS_REASONS = setOf("appNotAuthorizedToFile", "insufficientFilePermissions")
+
     private const val UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024
 
     /** Drive's "send more" reply to a resumable upload. It has no Location, so it isn't a redirect. */
@@ -231,6 +234,30 @@ object GoogleDriveService {
                 ?: throw IOException("Folder created without webViewLink")
             return id to webViewLink
         }
+    }
+
+    /**
+     * Whether clips can still be added to a folder this app made. False once
+     * it's been deleted or put in the trash, or if it belongs to a different
+     * account. Throws if Drive couldn't say.
+     */
+    suspend fun folderAcceptsFiles(folderId: String, accessToken: String): Boolean {
+        val request = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files/$folderId?fields=trashed,capabilities(canAddChildren)")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        execute(request).use { response ->
+            return folderAcceptsFiles(response.code, response.body?.string() ?: "")
+        }
+    }
+
+    fun folderAcceptsFiles(status: Int, body: String): Boolean {
+        if (status == 404 || (status == 403 && errorReasons(body).any { it in NO_ACCESS_REASONS })) return false
+        if (status !in 200..299) throw DriveException.UploadFailed(status, errorReason(body))
+        val folder = parse(body) ?: throw IOException("Bad folder response")
+        val canAdd = folder["capabilities"]?.jsonObject?.get("canAddChildren")?.jsonPrimitive?.content
+        return folder["trashed"]?.jsonPrimitive?.content != "true" && canAdd != "false"
     }
 
     /**

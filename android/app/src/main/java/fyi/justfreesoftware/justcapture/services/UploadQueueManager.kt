@@ -8,6 +8,7 @@ import fyi.justfreesoftware.justcapture.model.UploadStatus
 import fyi.justfreesoftware.justcapture.model.VideoChunk
 import fyi.justfreesoftware.justcapture.util.RetryPolicy
 import java.io.File
+import java.io.IOException
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +88,12 @@ class UploadQueueManager(
      */
     private val folderTasks = mutableMapOf<String, Deferred<String>>()
 
+    /**
+     * Drive folders known to still accept clips. Each is checked once before
+     * its first upload, and again after anything suggests it may be gone.
+     */
+    private val usableFolders = mutableSetOf<String>()
+
     /** One in-flight sharing request per session. */
     private val shareTasks = mutableMapOf<String, Deferred<Unit>>()
 
@@ -115,6 +122,7 @@ class UploadQueueManager(
         val task = folderTasks[sessionId]?.takeIf { it.isActive } ?: scope.async {
             val token = authManager.validAccessToken()
             val (folderId, link) = GoogleDriveService.createFolder(session.folderName, token)
+            usableFolders += folderId
             sessionStore.update(sessionId) { it.copy(driveFolderId = folderId, driveFolderLink = link) }
             if (sessionStore.session(sessionId)?.driveFolderShared == false) shareFolder(sessionId)
             // After sharing, so a follow-up link works when it's opened.
@@ -122,6 +130,27 @@ class UploadQueueManager(
             folderId
         }.also { folderTasks[sessionId] = it }
         return task.await()
+    }
+
+    /**
+     * Like [ensureFolder], but replaces a folder that was deleted in Drive or
+     * belongs to an account that has since signed out. Clips would otherwise
+     * retry it forever. Only used for clips: a location update alone shouldn't
+     * bring back a folder someone deleted.
+     */
+    private suspend fun ensureUsableFolder(sessionId: String): String {
+        while (true) {
+            val id = sessionStore.session(sessionId)?.driveFolderId ?: break
+            if (id in usableFolders) break
+            if (GoogleDriveService.folderAcceptsFiles(id, authManager.validAccessToken())) {
+                usableFolders += id
+            } else {
+                Log.w(TAG, "The Drive folder for $sessionId is gone; making a new one")
+                // Another clip may have replaced it while this one was checking.
+                sessionStore.update(sessionId) { if (it.driveFolderId == id) it.withoutDriveFolder() else it }
+            }
+        }
+        return ensureFolder(sessionId)
     }
 
     /**
@@ -193,6 +222,7 @@ class UploadQueueManager(
     fun resetAccountState() {
         _publicSharingBlocked.value = false
         storageChecksWhileFull = 0
+        usableFolders.clear()
     }
 
     /** Waits for the next shared check and returns the free space it found (null = unlimited). */
@@ -284,6 +314,10 @@ class UploadQueueManager(
                     waitForStorage(chunk)
                 } catch (e: DriveException.UploadFailed) {
                     if (!e.isTransientServerError) {
+                        if (e.status in FOLDER_ERROR_CODES) {
+                            // Possibly the folder: check it before the next try.
+                            sessionStore.session(sessionId)?.driveFolderId?.let { usableFolders -= it }
+                        }
                         recordFailedAttempt(sessionId, chunk, e)
                         continue
                     }
@@ -343,12 +377,13 @@ class UploadQueueManager(
      */
     private suspend fun upload(sessionId: String, chunk: VideoChunk): String {
         sessionStore.updateChunkInMemory(sessionId, chunk.id) { it.copy(status = UploadStatus.UPLOADING) }
-        val folderId = ensureFolder(sessionId)
+        val folderId = ensureUsableFolder(sessionId)
         val file = File(chunk.localPath)
         val fileSize = file.length()
 
         var offset = 0L
-        var sessionUrl = chunk.uploadSessionUrl
+        // Read again, since replacing the folder drops links that upload to the old one.
+        var sessionUrl = sessionStore.session(sessionId)?.chunks?.firstOrNull { it.id == chunk.id }?.uploadSessionUrl
         if (sessionUrl != null) {
             when (val state = GoogleDriveService.resumableUploadState(sessionUrl, fileSize)) {
                 is GoogleDriveService.ResumableUploadState.Complete -> return state.fileId
@@ -364,11 +399,14 @@ class UploadQueueManager(
         ).also { created ->
             sessionStore.updateChunk(sessionId, chunk.id) { it.copy(uploadSessionUrl = created) }
         }
-        return GoogleDriveService.uploadFile(file, uploadUrl, offset) { progress ->
+        val fileId = GoogleDriveService.uploadFile(file, uploadUrl, offset) { progress ->
             scope.launch {
                 sessionStore.updateChunkInMemory(sessionId, chunk.id) { it.copy(uploadProgress = progress) }
             }
         }
+        // The folder was replaced while this was sending, so it went to the old one.
+        if (sessionStore.session(sessionId)?.driveFolderId != folderId) throw IOException("The Drive folder was replaced")
+        return fileId
     }
 
     /** Waits, re-checking Drive every [delaySec], until the clip fits or the quota can't be read. */
@@ -411,6 +449,8 @@ class UploadQueueManager(
      * retries location files. The caller limits how often that happens.
      */
     suspend fun resumePendingUploads(retryFailed: Boolean) {
+        // Folders may have been deleted in Drive since they were checked.
+        if (retryFailed) usableFolders.clear()
         for (session in sessionStore.sessions.value) {
             session.chunks
                 .filter { it.status != UploadStatus.UPLOADED && uploadTasks[it.id]?.isActive != true }
@@ -491,7 +531,9 @@ class UploadQueueManager(
                 existingFileId = session.playlistFileId,
                 accessToken = token
             )
-            sessionStore.update(sessionId) { it.copy(playlistFileId = fileId) }
+            sessionStore.update(sessionId) {
+                if (it.driveFolderId == folderId) it.copy(playlistFileId = fileId) else it
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -514,7 +556,10 @@ class UploadQueueManager(
                 existingFileId = session.locationFileId,
                 accessToken = token
             )
-            sessionStore.update(sessionId) { it.copy(locationFileId = fileId, uploadedLocationText = content) }
+            sessionStore.update(sessionId) {
+                if (it.driveFolderId != folderId) return@update it
+                it.copy(locationFileId = fileId, uploadedLocationText = content)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -539,5 +584,8 @@ class UploadQueueManager(
 
     companion object {
         private const val TAG = "UploadQueueManager"
+
+        /** Forbidden and Not Found: what Drive may answer when a clip's folder is the problem. */
+        private val FOLDER_ERROR_CODES = setOf(403, 404)
     }
 }

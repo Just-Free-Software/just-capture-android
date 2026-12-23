@@ -103,6 +103,12 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
     private var useFront = false
     private var wantOpen = false
 
+    /** Waiting for the camera to open. */
+    private var isOpening = false
+
+    /** Another app took the camera while this one was on screen; take it back once it's free. */
+    private var reopenWhenAvailable = false
+
     /** Bumped whenever the camera is closed, so callbacks for an older camera do nothing. */
     private var cameraGeneration = 0
 
@@ -113,9 +119,18 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
     private var outputDirectory: File? = null
     private var chunkDurationSec = AppConfig.DEFAULT_CHUNK_DURATION_SEC
     private var tickerJob: Job? = null
+    private var hasRecordedFrames = false
     private var observedOwner: LifecycleOwner? = null
 
     init {
+        systemCameraManager.registerAvailabilityCallback(
+            object : SystemCameraManager.AvailabilityCallback() {
+                override fun onCameraAvailable(cameraId: String) {
+                    if (reopenWhenAvailable && wantOpen) openCameraOnThread()
+                }
+            },
+            cameraHandler
+        )
         previewView.onSurfaceTextureReady = { texture ->
             cameraHandler.post {
                 if (texture === previewSurfaceTexture) return@post
@@ -155,7 +170,7 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
         if (!hasPermission(Manifest.permission.CAMERA)) return
         cameraHandler.post {
             wantOpen = true
-            if (camera == null) openCameraOnThread()
+            if (camera == null && !isOpening) openCameraOnThread()
         }
     }
 
@@ -168,19 +183,18 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
 
     @SuppressLint("MissingPermission")
     private fun openCameraOnThread() {
-        val id = cameraId(useFront) ?: run {
-            Log.e(TAG, "No ${if (useFront) "front" else "back"} camera")
-            return
-        }
-        val chars = systemCameraManager.getCameraCharacteristics(id)
-        characteristics = chars
-        videoSize = chooseVideoSize(chars)
-        previewSurfaceTexture?.setDefaultBufferSize(videoSize.width, videoSize.height)
-        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        mainHandler.post { previewView.setContentSize(videoSize, sensorOrientation) }
-
         val generation = ++cameraGeneration
+        reopenWhenAvailable = false
+        isOpening = true
         try {
+            val id = cameraId(useFront) ?: error("No ${if (useFront) "front" else "back"} camera")
+            val chars = systemCameraManager.getCameraCharacteristics(id)
+            characteristics = chars
+            videoSize = chooseVideoSize(chars)
+            previewSurfaceTexture?.setDefaultBufferSize(videoSize.width, videoSize.height)
+            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            mainHandler.post { previewView.setContentSize(videoSize, sensorOrientation) }
+
             systemCameraManager.openCamera(
                 id,
                 object : CameraDevice.StateCallback() {
@@ -189,6 +203,7 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
                             device.close()
                             return
                         }
+                        isOpening = false
                         camera = device
                         val pending = pendingStartIndex
                         pendingStartIndex = null
@@ -203,6 +218,7 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
             )
         } catch (e: Exception) {
             Log.e(TAG, "Couldn't open camera", e)
+            isOpening = false
             stopForError("The camera couldn't be opened.")
         }
     }
@@ -214,11 +230,18 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
         Log.w(TAG, "Camera lost (error=$error)")
         camera = null
         session = null
+        isOpening = false
+        // Other errors are the camera failing, where trying again by itself could loop.
+        reopenWhenAvailable = error == null ||
+            error == CameraDevice.StateCallback.ERROR_CAMERA_IN_USE ||
+            error == CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE
         stopForError("Recording stopped because the camera was interrupted.")
     }
 
     private fun closeCameraOnThread() {
         cameraGeneration++
+        isOpening = false
+        reopenWhenAvailable = false
         runCatching { session?.close() }
         session = null
         runCatching { camera?.close() }
@@ -344,18 +367,41 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
         elapsedTimeSec = 0.0
         recordingError = null
         isRecording = true
+        hasRecordedFrames = false
 
         val startMs = System.currentTimeMillis()
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (isActive) {
                 elapsedTimeSec = (System.currentTimeMillis() - startMs) / 1000.0
+                if (!hasRecordedFrames && elapsedTimeSec > FIRST_FRAME_TIMEOUT_SEC) {
+                    // Never show a running timer over nothing being recorded.
+                    stopForError("The camera didn't start, so nothing was recorded. Try again.")
+                    // Start it afresh, so trying again has a chance.
+                    cameraHandler.post {
+                        closeCameraOnThread()
+                        if (wantOpen) openCameraOnThread()
+                    }
+                    break
+                }
                 delay(100)
             }
         }
         cameraHandler.post {
-            if (camera != null) startRecorderOnThread(0) else pendingStartIndex = 0
+            startWhenOpen(0)
         }
+    }
+
+    /** Starts recording now if the camera is open, otherwise once it is, opening it if nothing else is. */
+    private fun startWhenOpen(firstIndex: Int) {
+        if (camera != null) {
+            startRecorderOnThread(firstIndex)
+            return
+        }
+        pendingStartIndex = firstIndex
+        // Not wanted: the app has left the screen, or was never allowed the
+        // camera. The first-frame limit reports it if that doesn't change.
+        if (wantOpen && !isOpening) openCameraOnThread()
     }
 
     private fun startRecorderOnThread(firstIndex: Int) {
@@ -394,6 +440,7 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
     private inner class RecorderListener : ChunkRecorder.Listener {
         override fun onChunkStarted(index: Int) {
             currentChunkIndex = index
+            hasRecordedFrames = true
         }
 
         override fun onChunkFinished(chunk: RecordedChunk) = handleFinishedChunk(chunk)
@@ -409,7 +456,7 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
                 // A camera flip mid-recording: carry on with the next clip
                 // on the new camera.
                 cameraHandler.post {
-                    if (camera != null) startRecorderOnThread(nextIndex) else pendingStartIndex = nextIndex
+                    startWhenOpen(nextIndex)
                 }
             } else {
                 isFinishing = false
@@ -519,6 +566,9 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
 
     private companion object {
         const val TAG = "CameraManager"
+
+        /** Far longer than a camera takes to open, even on a slow phone. */
+        const val FIRST_FRAME_TIMEOUT_SEC = 10.0
     }
 }
 

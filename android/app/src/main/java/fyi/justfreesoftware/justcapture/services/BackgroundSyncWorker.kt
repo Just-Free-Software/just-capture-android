@@ -55,13 +55,16 @@ class BackgroundSyncWorker(context: Context, params: WorkerParameters) : Corouti
         private const val RUN_LIMIT_MS = 8 * 60_000L
         private const val RETRY_BACKOFF_MINUTES = 5L
 
-        /** Does nothing if a run is already queued or in progress. */
+        /**
+         * Replaces any run already queued: one that keeps failing can be hours
+         * from its next try, and new clips shouldn't wait behind it.
+         */
         fun schedule(context: Context) {
             val request = OneTimeWorkRequestBuilder<BackgroundSyncWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_BACKOFF_MINUTES, TimeUnit.MINUTES)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
         }
     }
 }
