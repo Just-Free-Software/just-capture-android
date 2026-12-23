@@ -44,7 +44,8 @@ data class EmailJob(
     /**
      * Not sent after [RetryPolicy.MAX_ATTEMPTS] tries. Sending never gives
      * up, but the job is flagged so a lasting problem can be seen and retried now.
+     * Not while sending: a retry then could send the email twice.
      */
     val isStillTrying: Boolean
-        get() = status != EmailStatus.SENT && status != EmailStatus.FAILED && attempts >= RetryPolicy.MAX_ATTEMPTS
+        get() = status == EmailStatus.PENDING && attempts >= RetryPolicy.MAX_ATTEMPTS
 }
