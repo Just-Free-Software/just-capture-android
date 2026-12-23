@@ -123,7 +123,8 @@ class DriveSessionDownloader(
 
     init {
         loadManifest(manifestFile)?.let {
-            segments = it.segments
+            // Saved by a version that didn't check names.
+            segments = it.segments.filter { segment -> isSafeFileName(segment.fileName) }
             folderName = it.folderName
             if (locationText == null) locationText = it.locationText
         }
@@ -159,9 +160,37 @@ class DriveSessionDownloader(
             .mapNotNull { line ->
                 val path = line.substringBefore('?').split('/')
                 val index = path.lastIndexOf("files")
-                path.getOrNull(index + 1)?.takeIf { index >= 0 && it.isNotEmpty() }
+                path.getOrNull(index + 1)?.takeIf { index >= 0 && FILE_ID.matches(it) }
             }
             .toList()
+
+        /** The characters Drive ids are made of. Anything else in a playlist isn't an id. */
+        private val FILE_ID = Regex("[A-Za-z0-9_-]+")
+        private const val MAX_FILE_NAME_BYTES = 200
+
+        /**
+         * Names in a shared folder are chosen by whoever shared it, and one
+         * like `../../sessions.json` would be saved over the app's own files.
+         */
+        fun isSafeFileName(name: String): Boolean = name.endsWith(".mp4") &&
+            !name.startsWith(".") &&
+            name.none { it == '/' || it.isISOControl() } &&
+            name.toByteArray().size <= MAX_FILE_NAME_BYTES
+
+        /**
+         * Gives each clip a file name to be saved under: its name on Drive if
+         * that's safe and no earlier clip has it, otherwise one made from its id.
+         */
+        fun withLocalNames(segments: List<Segment>): List<Segment> {
+            val used = mutableSetOf<String>()
+            return segments.map { segment ->
+                if (isSafeFileName(segment.fileName) && used.add(segment.fileName)) {
+                    segment
+                } else {
+                    segment.copy(fileName = "${segment.fileId}.mp4").also { used.add(it.fileName) }
+                }
+            }
+        }
 
         private fun chunkIndex(name: String): Int =
             name.dropWhile { !it.isDigit() }.takeWhile { it.isDigit() }.toIntOrNull() ?: Int.MAX_VALUE
@@ -213,7 +242,7 @@ class DriveSessionDownloader(
         val merged = list + extra
         // Recorded clips are named chunk_N.mp4; put them back in order. If
         // any name doesn't fit that, leave Drive's order alone.
-        if (merged.any { chunkIndex(it.fileName) == Int.MAX_VALUE }) return merged
+        if (merged.any { !it.fileName.startsWith("chunk_") || chunkIndex(it.fileName) == Int.MAX_VALUE }) return merged
         return merged.sortedBy { chunkIndex(it.fileName) }
     }
 
@@ -289,7 +318,7 @@ class DriveSessionDownloader(
             resolveFolderName(authManager)
             val files = GoogleDriveService.listFilesInFolder(folderId, access = access(authManager))
             recordRemote(files)
-            val ordered = orderedSegments(files, authManager)
+            val ordered = withLocalNames(orderedSegments(files, authManager))
             if (ordered.isEmpty()) {
                 sync = SyncState.Failed("This folder has no clips yet.")
                 return

@@ -110,8 +110,10 @@ import fyi.justfreesoftware.justcapture.ui.theme.TabularNumbers
 import fyi.justfreesoftware.justcapture.ui.theme.overlayPill
 import fyi.justfreesoftware.justcapture.util.DeviceStorage
 import fyi.justfreesoftware.justcapture.util.Formatters
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CONTROL_SIZE = 54
 private const val SIDE_PADDING = 18
@@ -223,14 +225,21 @@ fun RecordingScreen(graph: AppGraph, openSettings: (SettingsSection) -> Unit = {
     } ?: false
 
     val haptics = LocalHapticFeedback.current
+    var startJob by remember { mutableStateOf<Job?>(null) }
     fun toggleRecording() {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         if (camera.isRecording) {
             // AppGraph finalizes the session when isRecording flips.
             camera.stopRecording()
-        } else {
-            scope.launch {
-                driveStorage.refresh()
+        } else if (startJob?.isActive != true) {
+            startJob = scope.launch {
+                // Recording mustn't wait on the network, so this goes by the last
+                // known figure and updates it alongside. Only a full Drive, which
+                // refuses to record, waits a moment in case space was freed.
+                val refresh = graph.appScope.launch { driveStorage.refresh() }
+                if (driveStorage.state() == StorageState.OUT) {
+                    withTimeoutOrNull(FULL_DRIVE_RECHECK_MS) { refresh.join() }
+                }
                 when (driveStorage.state()) {
                     StorageState.OUT -> showOutOfStorageAlert = true
                     StorageState.LOW -> showLowStorageConfirm = true
@@ -418,6 +427,8 @@ fun RecordingScreen(graph: AppGraph, openSettings: (SettingsSection) -> Unit = {
         )
     }
 }
+
+private const val FULL_DRIVE_RECHECK_MS = 3_000L
 
 private fun lowStorageMessage(graph: AppGraph): String {
     var message = "Your Google Drive storage is running low."
