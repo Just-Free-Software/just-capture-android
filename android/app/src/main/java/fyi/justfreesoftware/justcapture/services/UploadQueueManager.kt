@@ -247,16 +247,19 @@ class UploadQueueManager(
         scope.launch {
             try {
                 var attempt = 0
+                var unreachableStreak = 0
                 while (sessionStore.session(sessionId)?.let { it.driveFolderId == null } == true) {
                     try {
                         ensureFolder(sessionId)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (network.isOffline(e)) {
-                            network.waitForRestoredConnection(RetryPolicy.MAX_DELAY_MS)
+                        if (network.isUnreachable(e)) {
+                            unreachableStreak += 1
+                            network.waitUntilReachable(unreachableStreak)
                             continue
                         }
+                        unreachableStreak = 0
                         attempt += 1
                         val delaySec = RetryPolicy.delayForAttempt(attempt)
                         Log.w(
@@ -281,10 +284,13 @@ class UploadQueueManager(
             // Busy or failing replies from Google in a row, for backoff. These
             // don't use up the clip's tries, so they're counted separately.
             var serverErrorStreak = 0
+            var unreachableStreak = 0
+            val progress = ClipProgress()
             while (true) {
+                progress.startTry()
                 val chunk = sessionStore.session(sessionId)?.chunks?.firstOrNull { it.id == chunkId } ?: return@launch
                 try {
-                    val fileId = uploadSlots.withPermit { upload(sessionId, chunk) }
+                    val fileId = uploadSlots.withPermit { upload(sessionId, chunk, progress::record) }
                     sessionStore.updateChunk(sessionId, chunkId) {
                         it.copy(
                             status = UploadStatus.UPLOADED,
@@ -318,7 +324,7 @@ class UploadQueueManager(
                             // Possibly the folder: check it before the next try.
                             sessionStore.session(sessionId)?.driveFolderId?.let { usableFolders -= it }
                         }
-                        recordFailedAttempt(sessionId, chunk, e)
+                        recordFailedAttempt(sessionId, chunk, e, progress)
                         continue
                     }
                     // Google was busy or had a hiccup. The retry asks Drive how
@@ -326,21 +332,23 @@ class UploadQueueManager(
                     sessionStore.updateChunkInMemory(sessionId, chunkId) {
                         it.copy(status = UploadStatus.PENDING, uploadProgress = 0.0)
                     }
-                    serverErrorStreak += 1
+                    serverErrorStreak = progress.failuresInARow(serverErrorStreak)
                     val delaySec = RetryPolicy.delayForAttempt(serverErrorStreak)
                     Log.w(TAG, "Google was busy with chunk ${chunk.index + 1}, continuing in ${delaySec.toInt()}s: ${e.message}")
                     network.waitForRestoredConnection((delaySec * 1000).toLong())
                 } catch (e: Exception) {
-                    if (network.isOffline(e)) {
+                    if (network.isUnreachable(e)) {
                         // Doesn't use up a try.
                         sessionStore.updateChunkInMemory(sessionId, chunkId) {
                             it.copy(status = UploadStatus.PENDING, uploadProgress = 0.0)
                         }
                         Log.i(TAG, "Chunk ${chunk.index + 1} is waiting for a connection.")
-                        network.waitForRestoredConnection(RetryPolicy.MAX_DELAY_MS)
+                        unreachableStreak += 1
+                        network.waitUntilReachable(unreachableStreak)
                         continue
                     }
-                    recordFailedAttempt(sessionId, chunk, e)
+                    unreachableStreak = 0
+                    recordFailedAttempt(sessionId, chunk, e, progress)
                 }
             }
         }
@@ -349,11 +357,19 @@ class UploadQueueManager(
     /**
      * Counts a failed try, then waits before the next one. Tries are never
      * used up: past [RetryPolicy.MAX_ATTEMPTS] the clip retries every
-     * [RetryPolicy.MAX_DELAY_SEC] and shows as still trying.
+     * [RetryPolicy.MAX_DELAY_SEC] and shows as still trying. A try that got
+     * more of the clip across starts the count again, since on a weak
+     * connection that's how a clip gets there. Dropped connections wait at
+     * most [NetworkMonitor.MAX_CONNECTED_WAIT_MS].
      */
-    private suspend fun recordFailedAttempt(sessionId: String, chunk: VideoChunk, e: Exception) {
+    private suspend fun recordFailedAttempt(
+        sessionId: String,
+        chunk: VideoChunk,
+        e: Exception,
+        progress: ClipProgress
+    ) {
         // Saved, so a clip that keeps failing across launches keeps its pace.
-        val attempt = chunk.uploadAttempts + 1
+        val attempt = progress.failuresInARow(chunk.uploadAttempts)
         sessionStore.updateChunk(sessionId, chunk.id) {
             it.copy(
                 status = UploadStatus.PENDING,
@@ -362,7 +378,9 @@ class UploadQueueManager(
                 lastUploadError = e.message ?: e.javaClass.simpleName
             )
         }
-        val delaySec = RetryPolicy.delayForAttempt(attempt)
+        val longestMs =
+            if (network.isConnectionDrop(e)) NetworkMonitor.MAX_CONNECTED_WAIT_MS else RetryPolicy.MAX_DELAY_MS
+        val delaySec = minOf(RetryPolicy.delayForAttempt(attempt), longestMs / 1000.0)
         Log.w(
             TAG,
             "Upload attempt $attempt for chunk ${chunk.index + 1} failed, retrying in ${delaySec.toInt()}s: ${e.message}"
@@ -373,9 +391,9 @@ class UploadQueueManager(
     /**
      * Sends one clip, continuing an earlier upload of it if Drive still has
      * one. Returns the file's id, which may come straight from Drive if the
-     * whole clip had already arrived.
+     * whole clip had already arrived. [onProgress] is called off the main thread.
      */
-    private suspend fun upload(sessionId: String, chunk: VideoChunk): String {
+    private suspend fun upload(sessionId: String, chunk: VideoChunk, onProgress: (Double) -> Unit): String {
         sessionStore.updateChunkInMemory(sessionId, chunk.id) { it.copy(status = UploadStatus.UPLOADING) }
         val folderId = ensureUsableFolder(sessionId)
         val file = File(chunk.localPath)
@@ -400,6 +418,7 @@ class UploadQueueManager(
             sessionStore.updateChunk(sessionId, chunk.id) { it.copy(uploadSessionUrl = created) }
         }
         val fileId = GoogleDriveService.uploadFile(file, uploadUrl, offset) { progress ->
+            onProgress(progress)
             scope.launch {
                 sessionStore.updateChunkInMemory(sessionId, chunk.id) { it.copy(uploadProgress = progress) }
             }
@@ -580,6 +599,31 @@ class UploadQueueManager(
             }
         }
         if (!session.isActive) append("\n#EXT-X-ENDLIST")
+    }
+
+    /**
+     * How much of a clip has ever arrived. Only passing that point counts as
+     * progress, so a clip that keeps starting over still backs off.
+     */
+    private class ClipProgress {
+        private var furthest = 0.0
+
+        /** Set from the upload's thread, read once the try is over. */
+        @Volatile
+        private var advanced = false
+
+        fun startTry() {
+            advanced = false
+        }
+
+        fun record(fraction: Double) {
+            if (fraction <= furthest) return
+            furthest = fraction
+            advanced = true
+        }
+
+        /** The count including the try that just failed; starts again if that try got further. */
+        fun failuresInARow(before: Int): Int = if (advanced) 1 else before + 1
     }
 
     companion object {

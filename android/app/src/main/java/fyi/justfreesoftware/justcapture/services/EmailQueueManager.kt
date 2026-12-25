@@ -233,6 +233,7 @@ class EmailQueueManager(
             // Failures in this run, for backoff, so a job restarted later
             // tries again soon. Offline tries don't count.
             var failures = 0
+            var unreachableStreak = 0
             while (true) {
                 val queued = job(jobId) ?: return@launch
                 if (queued.status == EmailStatus.SENT) {
@@ -278,11 +279,13 @@ class EmailQueueManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (network.isOffline(e)) {
+                    if (network.isUnreachable(e)) {
                         updateJob(jobId) { it.copy(status = EmailStatus.PENDING) }
-                        network.waitForRestoredConnection(RetryPolicy.MAX_DELAY_MS)
+                        unreachableStreak += 1
+                        network.waitUntilReachable(unreachableStreak)
                         continue
                     }
+                    unreachableStreak = 0
                     // Never gives up: past MAX_ATTEMPTS the delay stays at
                     // MAX_DELAY_SEC and the job shows as still trying.
                     failures += 1
