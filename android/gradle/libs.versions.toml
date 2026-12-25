@@ -4,7 +4,9 @@ kotlin = "2.3.10"
 coreKtx = "1.13.1"
 lifecycle = "2.8.6"
 activityCompose = "1.9.2"
-composeBom = "2024.09.03"
+# At least the BOM that mapsCompose brings in at runtime; an older one here compiles
+# against Compose functions that are missing from the built app, which then crashes.
+composeBom = "2026.03.00"
 playServicesAuth = "21.5.1"
 # 8.3.0 matches the Kotlin version above; later releases need Kotlin 2.4.
 mapsCompose = "8.3.0"
