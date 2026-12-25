@@ -287,6 +287,10 @@ class CameraManager(private val context: Context, private val scope: CoroutineSc
         session = null
         val targets = listOfNotNull(previewSurface, recorderSurface)
         if (targets.isEmpty()) return
+        // TextureView resets this to its own size when it's resized or shown
+        // again after a tab switch. The new session would take that shape,
+        // and the preview would look stretched.
+        previewSurfaceTexture?.setDefaultBufferSize(videoSize.width, videoSize.height)
         val generation = cameraGeneration
         try {
             @Suppress("DEPRECATION")
