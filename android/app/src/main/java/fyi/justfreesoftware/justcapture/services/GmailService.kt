@@ -133,7 +133,7 @@ object GmailService {
         html = html.replace(
             "{{DRIVE_LINK_SECTION}}",
             if (!driveFolderLink.isNullOrEmpty()) {
-                "<p><a href=\"${escapeHtml(driveFolderLink)}\">View the live recording on Google Drive</a></p>"
+                "<p><a href=\"${escapeHtml(driveFolderLink)}\">View the recording on Google Drive</a></p>"
             } else {
                 ""
             }
