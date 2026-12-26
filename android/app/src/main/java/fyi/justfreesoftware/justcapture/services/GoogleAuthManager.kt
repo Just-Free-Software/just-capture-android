@@ -10,7 +10,6 @@ import androidx.activity.result.IntentSenderRequest
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.auth.api.identity.RevokeAccessRequest
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
@@ -112,9 +111,9 @@ class GoogleAuthManager(
     }
 
     /**
-     * Starts sign-in. If Play services needs the user to pick an account or
-     * grant access, [showScreen] is called with its screen, and the result comes
-     * back through [handleSignInResult].
+     * Starts sign-in. Play services always asks which account to use, and asks
+     * for access if that account hasn't granted it yet. [showScreen] is called
+     * with its screen, and the result comes back through [handleSignInResult].
      */
     fun signIn(showScreen: (IntentSenderRequest) -> Unit) {
         if (isAuthenticating.value) return
@@ -127,7 +126,7 @@ class GoogleAuthManager(
         isAuthenticating.value = true
         scope.launch {
             try {
-                val result = authClient.authorize(request(account = null)).await()
+                val result = authClient.authorize(signInRequest()).await()
                 val pendingIntent = result.pendingIntent
                 if (result.hasResolution() && pendingIntent != null) {
                     // Stays "authenticating" until the screen reports back.
@@ -222,7 +221,7 @@ class GoogleAuthManager(
      */
     suspend fun validAccessToken(): String = tokenMutex.withLock {
         val email = prefs.getString(KEY_ACCOUNT_EMAIL, null) ?: throw NotSignedInException()
-        val result = authClient.authorize(request(Account(email, GOOGLE_ACCOUNT_TYPE), tokenScopes())).await()
+        val result = authClient.authorize(tokenRequest(Account(email, GOOGLE_ACCOUNT_TYPE))).await()
         if (result.hasResolution()) {
             // Offline, Play services can ask for the user even though the
             // grant is fine, so only a connected answer counts as revoked.
@@ -237,23 +236,18 @@ class GoogleAuthManager(
         result.accessToken ?: throw IllegalStateException("No access token in authorization result")
     }
 
+    /**
+     * Forgets the account on this phone. Google keeps the access the user
+     * granted, as on iOS, so signing back in doesn't ask for it again. Revoking
+     * it could also sign out their other phones, since Google may tie a grant
+     * to the Cloud project rather than to one app.
+     */
     fun signOut() {
-        val email = prefs.getString(KEY_ACCOUNT_EMAIL, null)
         prefs.edit().clear().apply()
         isSignedIn.value = false
         userEmail.value = null
         userName.value = null
         userPhotoUrl.value = null
-        // Without revoking, Play services keeps the grant and the next
-        // sign-in would reuse this account without letting the user choose.
-        if (email != null) {
-            val request = RevokeAccessRequest.builder()
-                .setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
-                .setScopes(scopes)
-                .build()
-            authClient.revokeAccess(request)
-                .addOnFailureListener { Log.w(TAG, "Could not revoke access on sign-out: ${it.message}") }
-        }
     }
 
     /**
@@ -264,11 +258,20 @@ class GoogleAuthManager(
     private fun tokenScopes(): List<Scope> =
         (prefs.getStringSet(KEY_GRANTED_SCOPES, null) ?: AppConfig.OAUTH_SCOPES.toSet()).map { Scope(it) }
 
-    private fun request(account: Account?, requested: List<Scope> = scopes): AuthorizationRequest {
-        val builder = AuthorizationRequest.builder().setRequestedScopes(requested)
-        if (account != null) builder.setAccount(account)
-        return builder.build()
-    }
+    /**
+     * Asks which account to use. Otherwise Play services would sign straight
+     * back in to the last account, with no way to choose another.
+     */
+    private fun signInRequest(): AuthorizationRequest = AuthorizationRequest.builder()
+        .setRequestedScopes(scopes)
+        .setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+        .build()
+
+    /** For a token in the background, so it never asks for an account. */
+    private fun tokenRequest(account: Account): AuthorizationRequest = AuthorizationRequest.builder()
+        .setRequestedScopes(tokenScopes())
+        .setAccount(account)
+        .build()
 
     /** The user info fields this app reads: `email`, and `name` and `picture` with profile access. */
     private suspend fun fetchUserInfo(accessToken: String): Map<String, String> {
