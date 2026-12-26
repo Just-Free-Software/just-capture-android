@@ -402,8 +402,10 @@ object GoogleDriveService {
                         val text = response.body?.string() ?: ""
                         when {
                             response.code == HTTP_RESUME_INCOMPLETE -> {
-                                if (chunkLength == 0) throw IOException("Upload stalled at $offset of $fileSize")
-                                offset += chunkLength
+                                // Drive may keep only part of a piece, so continue from what it has.
+                                val next = nextUploadOffset(response.header("Range"))
+                                if (next <= offset) throw IOException("Upload stalled at $offset of $fileSize")
+                                offset = next
                                 if (fileSize > 0) onProgress(offset.toDouble() / fileSize)
                             }
 

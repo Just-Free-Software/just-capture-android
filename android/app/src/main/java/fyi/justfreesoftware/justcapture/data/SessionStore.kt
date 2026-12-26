@@ -5,6 +5,7 @@ import android.util.Log
 import fyi.justfreesoftware.justcapture.model.RecordingSession
 import fyi.justfreesoftware.justcapture.model.VideoChunk
 import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,9 @@ class SessionStore(context: Context) {
 
     private val filesDir: File = context.filesDir
     private val storageFile = File(context.filesDir, "sessions.json")
+
+    /** Same contents, written second, so one of the two is always whole. */
+    private val backupFile = File(context.filesDir, "sessions.backup.json")
     private val storeContext = Dispatchers.IO.limitedParallelism(1)
 
     private val _sessions = MutableStateFlow<List<RecordingSession>>(emptyList())
@@ -40,7 +44,8 @@ class SessionStore(context: Context) {
 
     /**
      * Sessions still marked as recording when they were loaded, meaning the
-     * app died mid-recording. They may have clips that were never listed.
+     * app died mid-recording, or every session if the list had to come from
+     * the backup. They may have clips that were never listed.
      */
     var interruptedSessionIds: Set<String> = emptySet()
         private set
@@ -146,30 +151,51 @@ class SessionStore(context: Context) {
 
     private suspend fun load() {
         withContext(storeContext) {
-            if (!storageFile.exists()) return@withContext
-            try {
-                val decoded = json.decodeFromString<List<RecordingSession>>(storageFile.readText())
-                // Any session flagged active on disk was interrupted by a kill/relaunch;
-                // finalize it so it stops appearing as "in progress".
-                val hadActive = decoded.any { it.isActive }
-                interruptedSessionIds = decoded.filter { it.isActive }.map { it.id }.toSet()
-                _sessions.value = decoded.map { if (it.isActive) it.copy(isActive = false) else it }
-                if (hadActive) persist()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load sessions", e)
-            }
+            val saved = read(storageFile)
+            val decoded = saved ?: read(backupFile) ?: return@withContext
+            // Any session flagged active on disk was interrupted by a kill/relaunch;
+            // finalize it so it stops appearing as "in progress".
+            val hadActive = decoded.any { it.isActive }
+            interruptedSessionIds = decoded.filter { it.isActive || saved == null }.map { it.id }.toSet()
+            _sessions.value = decoded.map { if (it.isActive) it.copy(isActive = false) else it }
+            if (hadActive || saved == null) persist()
+        }
+    }
+
+    /** Null if there's no such file or it can't be read. An unreadable one is copied, since the next save replaces it. */
+    private fun read(file: File): List<RecordingSession>? {
+        if (!file.exists()) return null
+        return try {
+            json.decodeFromString<List<RecordingSession>>(file.readText())
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to read ${file.name}", e)
+            val copy = File(filesDir, "${file.nameWithoutExtension}.unreadable.json")
+            runCatching { file.copyTo(copy, overwrite = true) }
+            null
         }
     }
 
     private fun persist() {
         try {
-            // Write-then-rename so a kill mid-write can't leave a torn file.
-            val tmp = File(storageFile.path + ".tmp")
-            tmp.writeText(json.encodeToString(_sessions.value))
-            tmp.renameTo(storageFile)
+            val text = json.encodeToString(_sessions.value)
+            write(text, storageFile)
+            write(text, backupFile)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save sessions", e)
         }
+    }
+
+    /**
+     * Writes then renames, so a kill mid-write can't leave a torn file. Synced
+     * first, or losing power could still leave the renamed file empty.
+     */
+    private fun write(text: String, file: File) {
+        val tmp = File(file.path + ".tmp")
+        FileOutputStream(tmp).use {
+            it.write(text.toByteArray())
+            it.fd.sync()
+        }
+        tmp.renameTo(file)
     }
 
     private companion object {
