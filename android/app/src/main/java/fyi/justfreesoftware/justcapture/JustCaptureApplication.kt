@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
  * the app is left with work unfinished, [BackgroundSyncWorker] brings the
  * process back to carry on.
  */
-class AppGraph(context: Context, val appScope: CoroutineScope) {
+class AppGraph(private val context: Context, val appScope: CoroutineScope) {
     val settings = Settings(context)
     val sessionStore = SessionStore(context)
     val networkMonitor = NetworkMonitor(context, appScope)
@@ -137,6 +137,11 @@ class AppGraph(context: Context, val appScope: CoroutineScope) {
 
     suspend fun awaitStarted() = started.await()
 
+    /** Has the clips uploaded later if the app or phone dies while recording. */
+    internal fun coverRecording() {
+        if (authManager.isSignedIn.value) BackgroundSyncWorker.scheduleInCaseRecordingDies(context)
+    }
+
     /**
      * Restarts whatever isn't running. Safe to call often: it does nothing
      * for clips and emails already in progress, and tries that have failed
@@ -190,6 +195,7 @@ fun AppGraph.startRecording(): Boolean {
     cameraManager.onChunkCompleted = { chunk ->
         appScope.launch {
             sessionStore.appendChunk(session.id, chunk)
+            if (cameraManager.isRecording) coverRecording()
             // Saved before the upload below, which also sends the trail to Drive.
             if (savesLocation && settings.includeLocationInEmail && locationManager.permissionGranted) {
                 val fix = locationManager.lastKnownFix
@@ -212,6 +218,7 @@ fun AppGraph.startRecording(): Boolean {
 
     appScope.launch {
         sessionStore.add(session)
+        coverRecording()
         // Marks the folder for sharing before it's created below. The first
         // send waits briefly for the folder so the email carries the link, but
         // goes out without it rather than stall on a bad network. Retried
