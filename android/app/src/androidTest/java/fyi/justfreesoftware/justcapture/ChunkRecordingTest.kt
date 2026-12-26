@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraManager as SystemCameraManager
 import android.hardware.camera2.CameraMetadata
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.util.Log
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -18,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import fyi.justfreesoftware.justcapture.model.VideoChunk
 import fyi.justfreesoftware.justcapture.services.CameraManager
+import fyi.justfreesoftware.justcapture.services.recording.ClipJournal
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -168,6 +170,50 @@ class ChunkRecordingTest {
                 it.name.endsWith(".partial.mp4")
             }
         )
+    }
+
+    /** Copies the journal mid-clip, which is what's left on disk if the app dies then. */
+    @Test
+    fun clipBeingRecordedCanBeRebuilt() {
+        val directory = emptyDirectory("journal-test")
+        val scope = MainScope()
+        val owner = TestOwner()
+        val camera = onMain {
+            CameraManager(context, scope).also {
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                it.setupSession(owner)
+            }
+        }
+        Thread.sleep(2_000)
+        onMain { camera.startRecording(30.0, directory) }
+        Thread.sleep(8_000)
+        val copy = ClipJournal.fileFor(directory, 0).copyTo(File(context.cacheDir, "journal-copy"), overwrite = true)
+        onMain { camera.stopRecording() }
+        waitUntil(15_000) { !camera.isFinishing }
+        Thread.sleep(500)
+        onMain {
+            owner.registry.currentState = Lifecycle.State.DESTROYED
+            scope.cancel()
+        }
+
+        assertEquals("only the finished clip is left", listOf("chunk_0.mp4"), directory.list().orEmpty().toList())
+        val rebuilt = File(context.cacheDir, "rebuilt.mp4")
+        assertTrue(ClipJournal.rebuild(copy, rebuilt))
+        val expected = inspect(File(directory, "chunk_0.mp4"))
+        val actual = inspect(rebuilt)
+        Log.i("ChunkRecordingTest", "rebuilt $actual from a clip of $expected")
+        assertTrue(actual.firstIsSync)
+        assertEquals(expected.hasAudio, actual.hasAudio)
+        assertTrue("only ${actual.durationSec} s", actual.durationSec > 3)
+        assertEquals(rotation(File(directory, "chunk_0.mp4")), rotation(rebuilt))
+    }
+
+    private fun rotation(file: File): String? {
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+        retriever.release()
+        return rotation
     }
 
     private fun emptyDirectory(name: String) = File(context.cacheDir, name).apply {

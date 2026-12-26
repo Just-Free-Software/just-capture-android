@@ -42,7 +42,8 @@ data class RecordedChunk(
  * Every chunk is a complete, standalone MP4 (H.264 + AAC), so it plays on
  * its own in Drive and in browsers. Chunks are written to a hidden
  * `.partial` file and only renamed to `chunk_N.mp4` once the muxer has
- * finished, so a file that wasn't finished properly is never reported.
+ * finished, so a file that wasn't finished properly is never reported. Until
+ * then a [ClipJournal] holds the same frames, in case the app dies first.
  *
  * Video output and all muxing run on [muxThread]; audio is read and encoded
  * on [audioThread] and handed to the mux thread as copies. Listener calls
@@ -123,6 +124,7 @@ class ChunkRecorder(
         val index: Int,
         val partial: File,
         val muxer: MediaMuxer,
+        val journal: ClipJournal?,
         val videoTrack: Int,
         val audioTrack: Int,
         val startUs: Long
@@ -485,6 +487,7 @@ class ChunkRecorder(
             val buffer: ByteBuffer = codec.getOutputBuffer(index) ?: return
             val out = MediaCodec.BufferInfo().apply { set(info.offset, info.size, ptsUs, info.flags) }
             segment.muxer.writeSampleData(segment.videoTrack, buffer, out)
+            segment.journal?.add(isVideo = true, buffer, out)
             segment.lastVideoUs = ptsUs
 
             draining?.let { finishDrainingIfComplete(it, videoUs = ptsUs) }
@@ -535,7 +538,9 @@ class ChunkRecorder(
     private fun write(sample: AudioSample, segment: Segment) {
         if (segment.audioTrack < 0 || sample.ptsUs <= segment.lastAudioUs) return
         val info = MediaCodec.BufferInfo().apply { set(0, sample.data.size, sample.ptsUs, sample.flags) }
-        segment.muxer.writeSampleData(segment.audioTrack, ByteBuffer.wrap(sample.data), info)
+        val buffer = ByteBuffer.wrap(sample.data)
+        segment.muxer.writeSampleData(segment.audioTrack, buffer, info)
+        segment.journal?.add(isVideo = false, buffer, info)
         segment.lastAudioUs = sample.ptsUs
         segment.lastAudioEndUs = sample.ptsUs + sample.durationUs
     }
@@ -552,7 +557,9 @@ class ChunkRecorder(
             val audioTrack = audioFormat?.let { muxer.addTrack(it) } ?: -1
             muxer.setOrientationHint(orientationHint)
             muxer.start()
-            val segment = Segment(index, partial, muxer, videoTrack, audioTrack, startUs)
+            val header = ClipJournal.Header(orientationHint, videoFormat!!, audioFormat)
+            val journal = ClipJournal.start(outputDirectory, index, header)
+            val segment = Segment(index, partial, muxer, journal, videoTrack, audioTrack, startUs)
             current = segment
             nextIndex++
             // The chunk's opening audio arrived before its first frame.
@@ -619,10 +626,12 @@ class ChunkRecorder(
             segment.muxer.release()
             finalFile.delete()
             if (!segment.partial.renameTo(finalFile)) throw IllegalStateException("The clip couldn't be saved.")
+            segment.journal?.discard()
             RecordedChunk(segment.index, finalFile, durationSec, finalFile.length(), null)
         } catch (e: Exception) {
             runCatching { segment.muxer.release() }
             segment.partial.delete()
+            segment.journal?.close()
             RecordedChunk(segment.index, finalFile, durationSec, 0, e.message ?: "The clip couldn't be saved.")
         }
         mainHandler.post { listener.onChunkFinished(result) }
@@ -642,6 +651,7 @@ class ChunkRecorder(
         listOfNotNull(draining, current).forEach { segment ->
             runCatching { segment.muxer.release() }
             segment.partial.delete()
+            segment.journal?.close()
             mainHandler.post {
                 listener.onChunkFinished(RecordedChunk(segment.index, segment.partial, 0.0, 0, message))
             }
